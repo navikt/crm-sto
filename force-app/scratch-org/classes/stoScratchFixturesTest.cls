@@ -106,13 +106,11 @@ private class stoScratchFixturesTest {
         Test.startTest();
         System.runAs(viewer) {
             Assert.isTrue(stoScratchSupport.isEnabled());
-            Map<String, Object> page = stoInboxHelper.getAccessibleInboxPage(null, null, null);
-            Assert.areEqual(0, ((List<Object>) page.get('recent')).size());
-            Assert.areEqual(0, ((List<Object>) page.get('older')).size());
-            Assert.areEqual(false, page.get('hasMore'));
-            Assert.areEqual(false, stoInboxHelper.getNextInboxPage(null, null, null).get('hasMore'));
+            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(null);
+            Assert.areEqual(0, ((List<Object>) inbox.get('recent')).size());
+            Assert.areEqual(0, ((List<Object>) inbox.get('older')).size());
             Id childId = [SELECT Id FROM Account WHERE INT_PersonIdent__c = '12345678904'].Id;
-            Assert.areEqual(false, stoInboxHelper.getAccessibleInboxPage(childId, null, null).get('hasMore'));
+            Assert.areEqual(0, ((List<Object>) stoInboxHelper.getAccessibleInbox(childId).get('recent')).size());
         }
         Test.stopTest();
     }
@@ -146,14 +144,13 @@ private class stoScratchFixturesTest {
         System.runAs(reader) {
             Assert.areEqual(
                 0,
-                ((List<Object>) stoInboxHelper.getAccessibleInboxPage(null, null, null).get('recent')).size(),
+                ((List<Object>) stoInboxHelper.getAccessibleInbox(null).get('recent')).size(),
                 'The adapter must not bypass missing record shares.'
             );
         }
         insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = reader.Id, AccessLevel = 'Read');
         System.runAs(reader) {
-            Map<String, Object> page = stoInboxHelper.getAccessibleInboxPage(null, null, null);
-            List<Object> recent = (List<Object>) page.get('recent');
+            List<Object> recent = (List<Object>) stoInboxHelper.getAccessibleInbox(null).get('recent');
             Assert.areEqual(1, recent.size());
             Map<String, Object> item = (Map<String, Object>) recent[0];
             Assert.areEqual(thread.Id, item.get('recordId'));
@@ -163,7 +160,7 @@ private class stoScratchFixturesTest {
                 ((Map<String, Object>) item.get('latestmessage')).get('messageText')
             );
             try {
-                stoInboxHelper.getAccessibleInboxPage(UserInfo.getUserId(), null, null);
+                stoInboxHelper.getAccessibleInbox(UserInfo.getUserId());
                 Assert.fail('A non-authorized Account must not be accepted.');
             } catch (AuraHandledException expected) {
                 Assert.isNotNull(expected);

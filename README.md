@@ -10,7 +10,7 @@ Skriv til oss og Beskjed til oss støtter meldingsdialog mellom innbyggere og Na
 
 **Skriv til oss (STO)** lar innbyggeren sende spørsmål til Nav og følge opp svaret i samme samtale. **Beskjed til oss (BTO)** brukes til å melde fra om endringer, trekke en søknad eller gi en bestemt beskjed. Temaet i inngangslenken avgjør hvilket skjema brukeren får.
 
-Innboksen samler siste og tidligere meldinger og lar brukeren filtrere på tema. Åpne eller uleste samtaler vises under **Siste meldinger**, mens avsluttede og leste samtaler vises under **Tidligere meldinger**. Eldre innhold kan lastes inn ved behov.
+Innboksen samler siste og tidligere meldinger og lar brukeren filtrere på tema. Åpne eller uleste samtaler vises under **Siste meldinger**, mens avsluttede og leste samtaler vises under **Tidligere meldinger**.
 
 Der personvalget er tilgjengelig, kan brukeren velge **Deg** eller et barn vedkommende har foreldreansvar for. Et nytt besøk starter på Deg; tilbakeknappen beholder personen man kom fra. Barn som har fylt 18 år eller har beskyttede opplysninger skal ikke være tilgjengelige for representasjon.
 
@@ -42,7 +42,7 @@ Alle beholdte innganger for åpne samtaler bruker samme spørring, formatering o
 
 Aktøren må være aktiv og ha en personkonto med samsvarende kontakt. Etter godkjent verifisering må identen peke på nøyaktig én personkonto med kontakt; lokal fødselsdato og gradering kontrolleres i tillegg til tjenestens kontroll. Opprettelse og kvotetelling bruker den representerte personen, ikke originale innsender, som kvotegrunnlag: per personkonto, kategori og samtaletype, med STB inkludert i STO-kvoten. Kvotetellingen er privilegert og uavhengig av hvilke samtalekort innsenderen kan lese; listeoppslag respekterer Salesforce-deling. Verifisering skjer før kontolås og DML.
 
-`stoInboxHelper.getAccessibleInboxPage` og `getNextInboxPage` tar imot `representedAccountId`, `beforeThreadId` og `beforeNoteId`, og returnerer `recent`, `older`, begge markører og `hasMore`. Kontoen kontrolleres først med `stoPersonContext.resolveAccountId`: den må være brukerens egen eller et barn som nks-foreldreansvar har bekreftet. Brukerens egen innboks følger vanlig postdeling i Salesforce. For et bekreftet barn hentes samtaler og samtalereferater uten postdeling, fordi det er nks-foreldreansvar som avgjør tilgangen. Barna i personvelgeren hentes på samme måte, så det trengs ingen `AccountShare`/`Person__Share` for barnet.
+`stoInboxHelper.getAccessibleInbox` tar imot `representedAccountId` og returnerer hele innboksen som `recent` og `older`, slik som i `main`. Kontoen kontrolleres først med `stoPersonContext.resolveAccountId`: den må være brukerens egen eller et barn som nks-foreldreansvar har bekreftet. Brukerens egen innboks følger vanlig postdeling i Salesforce. For et bekreftet barn hentes samtaler og samtalereferater uten postdeling, fordi det er nks-foreldreansvar som avgjør tilgangen. Barna i personvelgeren hentes på samme måte, så det trengs ingen `AccountShare`/`Person__Share` for barnet.
 
 `crmStoMessaging` kaller `stoReplyContext.getReplyRecipientFirstName` direkte. Metoden bruker samme tilgjengelige avsenderkontekst som `getReplyContext`, slik at svarhilsenen ikke automatisk bruker barnets fornavn. `STO_Experience`, `Skriv_til_Oss` og `Skriv_til_oss_Service_Cloud_tilgang` gir tilgang til den nye Apex-klassen; objekt-, felt- og recordtilgang utvides ikke. Skrivefeltet forblir utilgjengelig hvis mottakeren ikke kan hentes.
 

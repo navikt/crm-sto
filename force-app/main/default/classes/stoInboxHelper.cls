@@ -1,7 +1,4 @@
 public with sharing class stoInboxHelper {
-    @TestVisible
-    private static Integer PAGE_SIZE = 50;
-
     private static Id accountId {
         get {
             return stoPersonContext.currentUser().AccountId;
@@ -9,35 +6,22 @@ public with sharing class stoInboxHelper {
     }
 
     @AuraEnabled
-    public static Map<String, Object> getAccessibleInboxPage(
-        Id representedAccountId,
-        Id beforeThreadId,
-        Id beforeNoteId
-    ) {
-        return inboxPage(representedAccountId, beforeThreadId, beforeNoteId);
-    }
-
-    @AuraEnabled(cacheable=true)
-    public static Map<String, Object> getNextInboxPage(Id representedAccountId, Id beforeThreadId, Id beforeNoteId) {
-        return inboxPage(representedAccountId, beforeThreadId, beforeNoteId);
-    }
-
-    private static Map<String, Object> inboxPage(Id representedAccountId, Id beforeThreadId, Id beforeNoteId) {
+    public static Map<String, Object> getAccessibleInbox(Id representedAccountId) {
         // Throws unless the account is the viewer's own or a child confirmed by nks-foreldreansvar.
         Id selectedAccountId = stoPersonContext.resolveAccountId(representedAccountId);
         User viewer = stoPersonContext.currentUser();
         InboxQuery query = new InboxQuery(selectedAccountId, viewer.ContactId);
         if (selectedAccountId == viewer.AccountId) {
-            return query.page(beforeThreadId, beforeNoteId);
+            return query.inbox();
         }
-        return new RepresentedInbox().page(query, beforeThreadId, beforeNoteId);
+        return new RepresentedInbox().inbox(query);
     }
 
     // A parent with confirmed parental responsibility sees everything on the child's account, so the child's
     // inbox bypasses record sharing. Only use after the account has been authorized through stoPersonContext.
     private without sharing class RepresentedInbox {
-        public Map<String, Object> page(InboxQuery query, Id threadId, Id noteId) {
-            return query.page(threadId, noteId);
+        public Map<String, Object> inbox(InboxQuery query) {
+            return query.inbox();
         }
     }
 
@@ -51,56 +35,38 @@ public with sharing class stoInboxHelper {
             this.viewerContactId = viewerContactId;
         }
 
-        public Map<String, Object> page(Id threadId, Id noteId) {
-            Integer fetchSize = PAGE_SIZE + 1;
-            Map<String, Object> binds = new Map<String, Object>{
-                'accountId' => accountId,
-                'fetchSize' => fetchSize,
-                'threadId' => threadId,
-                'noteId' => noteId
-            };
+        public Map<String, Object> inbox() {
             List<Object> recent = new List<Object>();
             List<Object> older = new List<Object>();
-
-            String threadCursor = '';
-            if (threadId != null) {
-                List<Thread__c> cursors = [
-                    SELECT CRM_Latest_Message_Datetime__c
-                    FROM Thread__c
-                    WHERE Id = :threadId AND CRM_Account__c = :accountId
-                    WITH SYSTEM_MODE
-                ];
-                if (cursors.isEmpty()) {
-                    throw invalidCursor();
-                }
-                binds.put('threadDate', cursors[0].CRM_Latest_Message_Datetime__c);
-                threadCursor = cursors[0].CRM_Latest_Message_Datetime__c == null
-                    ? ' AND CRM_Latest_Message_Datetime__c = NULL AND Id < :threadId'
-                    : ' AND (CRM_Latest_Message_Datetime__c < :threadDate OR CRM_Latest_Message_Datetime__c = NULL' +
-                      ' OR (CRM_Latest_Message_Datetime__c = :threadDate AND Id < :threadId))';
-            }
-            List<Thread__c> threads = Database.queryWithBinds(
-                'SELECT Id, LastModifiedDate, CRM_Number_of_unread_Messages__c, CRM_Latest_Message_Datetime__c,' +
-                    ' CRM_Closed_Date__c, STO_ExternalName__c, CRM_Is_Closed__c, CRM_Thread_Type__c,' +
-                    ' CRM_Related_Object__c, Name, NKS_Inbox_Title__c, NKS_Inbox_Theme__c, CRM_Theme_Group_Name__c,' +
-                    ' STO_Category__c,' +
-                    ' (SELECT Id, CRM_Message_Text__c, CRM_External_Message__c FROM Messages__r' +
-                    ' WHERE CRM_Type__c IN (\'Message\', \'Info\')' +
-                    ' ORDER BY CRM_Sent_Datetime_Formula__c DESC, Id DESC LIMIT 1)' +
-                    ' FROM Thread__c' +
-                    ' WHERE CRM_Account__c = :accountId AND CRM_Thread_Type__c IN (\'STO\', \'BTO\', \'STB\', \'CHAT\')' +
-                    threadCursor +
-                    ' ORDER BY CRM_Latest_Message_Datetime__c DESC NULLS LAST, Id DESC LIMIT :fetchSize',
-                binds,
-                AccessLevel.SYSTEM_MODE
-            );
-            Boolean hasMore = threads.size() > PAGE_SIZE;
-            if (hasMore) {
-                threads.remove(PAGE_SIZE);
-            }
+            List<Thread__c> threads = [
+                SELECT
+                    Id,
+                    LastModifiedDate,
+                    CRM_Number_of_unread_Messages__c,
+                    CRM_Latest_Message_Datetime__c,
+                    CRM_Closed_Date__c,
+                    STO_ExternalName__c,
+                    CRM_Is_Closed__c,
+                    CRM_Thread_Type__c,
+                    CRM_Related_Object__c,
+                    Name,
+                    NKS_Inbox_Title__c,
+                    NKS_Inbox_Theme__c,
+                    CRM_Theme_Group_Name__c,
+                    STO_Category__c,
+                    (
+                        SELECT Id, CRM_Message_Text__c, CRM_External_Message__c
+                        FROM Messages__r
+                        WHERE CRM_Type__c = 'Message' OR CRM_Type__c = 'Info'
+                        ORDER BY CRM_Sent_Datetime_Formula__c DESC
+                        LIMIT 1
+                    )
+                FROM Thread__c
+                WHERE CRM_Account__c = :accountId AND CRM_Thread_Type__c IN ('STO', 'BTO', 'STB', 'CHAT')
+                ORDER BY CRM_Latest_Message_Datetime__c DESC
+            ];
             Map<Id, String> senderLabels = senderLabels(new Map<Id, Thread__c>(threads).keySet());
             for (Thread__c record : threads) {
-                threadId = record.Id;
                 Thread formatted = formatThread(record);
                 if (formatted == null) {
                     continue;
@@ -117,39 +83,20 @@ public with sharing class stoInboxHelper {
                     older.add(item);
                 }
             }
-
-            String noteCursor = '';
-            if (noteId != null) {
-                List<Conversation_Note__c> cursors = [
-                    SELECT CRM_Date_Time_Registered__c
-                    FROM Conversation_Note__c
-                    WHERE Id = :noteId AND CRM_Account__c = :accountId
-                    WITH SYSTEM_MODE
-                ];
-                if (cursors.isEmpty()) {
-                    throw invalidCursor();
-                }
-                binds.put('noteDate', cursors[0].CRM_Date_Time_Registered__c);
-                noteCursor = cursors[0].CRM_Date_Time_Registered__c == null
-                    ? ' AND CRM_Date_Time_Registered__c = NULL AND Id < :noteId'
-                    : ' AND (CRM_Date_Time_Registered__c < :noteDate OR CRM_Date_Time_Registered__c = NULL' +
-                      ' OR (CRM_Date_Time_Registered__c = :noteDate AND Id < :noteId))';
-            }
-            List<Conversation_Note__c> notes = Database.queryWithBinds(
-                'SELECT Id, LastModifiedDate, CRM_Date_Time_Registered__c, STO_External_Name__c,' +
-                    ' CRM_Conversation_Note__c, Name, CRM_Is_Read__c, CRM_Theme_Group_Name__c' +
-                    ' FROM Conversation_Note__c WHERE CRM_Account__c = :accountId AND CRM_Created_By_Ident__c != NULL' +
-                    noteCursor +
-                    ' ORDER BY CRM_Date_Time_Registered__c DESC NULLS LAST, Id DESC LIMIT :fetchSize',
-                binds,
-                AccessLevel.SYSTEM_MODE
-            );
-            if (notes.size() > PAGE_SIZE) {
-                hasMore = true;
-                notes.remove(PAGE_SIZE);
-            }
-            for (Conversation_Note__c record : notes) {
-                noteId = record.Id;
+            for (Conversation_Note__c record : [
+                SELECT
+                    Id,
+                    LastModifiedDate,
+                    CRM_Date_Time_Registered__c,
+                    STO_External_Name__c,
+                    CRM_Conversation_Note__c,
+                    Name,
+                    CRM_Is_Read__c,
+                    CRM_Theme_Group_Name__c
+                FROM Conversation_Note__c
+                WHERE CRM_Account__c = :accountId AND CRM_Created_By_Ident__c != NULL
+                ORDER BY CRM_Date_Time_Registered__c DESC
+            ]) {
                 Map<String, Object> item = (Map<String, Object>) JSON.deserializeUntyped(
                     JSON.serialize(formatConversationNote(record, record.CRM_Is_Read__c))
                 );
@@ -160,13 +107,7 @@ public with sharing class stoInboxHelper {
                     recent.add(item);
                 }
             }
-            return new Map<String, Object>{
-                'recent' => recent,
-                'older' => older,
-                'beforeThreadId' => threadId,
-                'beforeNoteId' => noteId,
-                'hasMore' => hasMore
-            };
+            return new Map<String, Object>{ 'recent' => recent, 'older' => older };
         }
 
         private Map<Id, String> senderLabels(Set<Id> threadIds) {
@@ -189,7 +130,6 @@ public with sharing class stoInboxHelper {
                     )
                 FROM Thread__c
                 WHERE Id IN :threadIds
-                WITH SYSTEM_MODE
             ]) {
                 labels.put(
                     record.Id,
@@ -201,12 +141,6 @@ public with sharing class stoInboxHelper {
             }
             return labels;
         }
-    }
-
-    private static AuraHandledException invalidCursor() {
-        AuraHandledException error = new AuraHandledException('Vi kunne ikke hente flere meldinger.');
-        error.setMessage('Vi kunne ikke hente flere meldinger.');
-        return error;
     }
 
     @AuraEnabled(cacheable=true)

@@ -1045,10 +1045,10 @@ public with sharing class stoPersonContextTest {
         Assert.areEqual('12345678910', option.representedPersonIdentifier);
     }
 
-    private static Set<Id> inboxRecordIds(Map<String, Object> page) {
+    private static Set<Id> inboxRecordIds(Map<String, Object> inbox) {
         Set<Id> ids = new Set<Id>();
         for (String key : new List<String>{ 'recent', 'older' }) {
-            for (Object item : (List<Object>) page.get(key)) {
+            for (Object item : (List<Object>) inbox.get(key)) {
                 Map<String, Object> card = (Map<String, Object>) JSON.deserializeUntyped(JSON.serialize(item));
                 ids.add((Id) card.get('recordId'));
             }
@@ -1072,10 +1072,9 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         System.runAs(viewer) {
             Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
-            Map<String, Object> page = stoInboxHelper.getAccessibleInboxPage(child.Id, null, null);
-            Assert.areEqual(new Set<Id>{ thread.Id, note.Id }, inboxRecordIds(page));
-            Assert.areEqual(2, ((List<Object>) page.get('recent')).size(), 'Open thread and unread note are recent');
-            Assert.isFalse((Boolean) page.get('hasMore'));
+            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(child.Id);
+            Assert.areEqual(new Set<Id>{ thread.Id, note.Id }, inboxRecordIds(inbox));
+            Assert.areEqual(2, ((List<Object>) inbox.get('recent')).size(), 'Open thread and unread note are recent');
         }
         Test.stopTest();
     }
@@ -1089,7 +1088,7 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         System.runAs(viewer) {
             try {
-                stoInboxHelper.getAccessibleInboxPage(child.Id, null, null);
+                stoInboxHelper.getAccessibleInbox(child.Id);
                 Assert.fail('Only children confirmed by nks-foreldreansvar may be read');
             } catch (AuraHandledException error) {
                 Assert.areEqual('Du har ikke tilgang til samtalene for denne personen.', error.getMessage());
@@ -1099,37 +1098,23 @@ public with sharing class stoPersonContextTest {
     }
 
     @isTest
-    static void ownInboxFollowsRecordSharingAndPaginatesTest() {
+    static void ownInboxFollowsRecordSharingTest() {
         User viewer = parent();
         Account self = account(PARENT_IDENT);
         // Owned by the test runner, so only org sharing can make it visible to the parent.
         lookupThread(self, 'Familie', 'STO', true);
-        stoInboxHelper.PAGE_SIZE = 1;
         System.runAs(viewer) {
             lookupThread(self, 'Familie', 'STO', true);
             lookupThread(self, 'Familie', 'STO', true);
             Set<Id> visibleIds = new Map<Id, Thread__c>([SELECT Id FROM Thread__c WHERE CRM_Account__c = :self.Id])
                 .keySet();
             Test.startTest();
-            Map<String, Object> page = stoInboxHelper.getAccessibleInboxPage(null, null, null);
-            Assert.isTrue((Boolean) page.get('hasMore'));
-            Set<Id> allIds = new Set<Id>();
-            for (Integer i = 0; i < 5; i++) {
-                Set<Id> pageIds = inboxRecordIds(page);
-                Assert.areEqual(1, pageIds.size());
-                Assert.isFalse(allIds.removeAll(pageIds), 'The cursor returns each thread exactly once');
-                allIds.addAll(pageIds);
-                if (!(Boolean) page.get('hasMore')) {
-                    break;
-                }
-                page = stoInboxHelper.getNextInboxPage(
-                    null,
-                    (Id) page.get('beforeThreadId'),
-                    (Id) page.get('beforeNoteId')
-                );
-            }
-            Assert.isFalse((Boolean) page.get('hasMore'));
-            Assert.areEqual(visibleIds, allIds, 'The own inbox shows exactly what record sharing allows');
+            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(null);
+            Assert.areEqual(
+                visibleIds,
+                inboxRecordIds(inbox),
+                'The own inbox shows exactly what record sharing allows'
+            );
             Assert.areEqual(0, Limits.getCallouts(), 'The own inbox must not call the family service');
             Test.stopTest();
         }

@@ -41,19 +41,13 @@ public with sharing class stoInboxHelperTest {
     }
 
     @isTest
-    static void inboxPageRequiresPersonAccountUserTest() {
+    static void inboxRequiresPersonAccountUserTest() {
         Test.startTest();
-        for (Integer i = 0; i < 2; i++) {
-            try {
-                if (i == 0) {
-                    stoInboxHelper.getAccessibleInboxPage(null, null, null);
-                } else {
-                    stoInboxHelper.getNextInboxPage(null, null, null);
-                }
-                Assert.fail('A user without a person account must not get an inbox page.');
-            } catch (AuraHandledException error) {
-                Assert.areEqual('Du har ikke tilgang til samtalene for denne personen.', error.getMessage());
-            }
+        try {
+            stoInboxHelper.getAccessibleInbox(null);
+            Assert.fail('A user without a person account must not get an inbox.');
+        } catch (AuraHandledException error) {
+            Assert.areEqual('Du har ikke tilgang til samtalene for denne personen.', error.getMessage());
         }
         Test.stopTest();
     }
