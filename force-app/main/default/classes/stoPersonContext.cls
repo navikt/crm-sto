@@ -132,20 +132,7 @@ public with sharing class stoPersonContext {
         if (childIdents.isEmpty()) {
             return new List<Account>();
         }
-        // PersonHandler stores birth dates as ISO strings, not Account.PersonBirthdate.
-        String adultBirthDate = String.valueOf(Date.today().addYears(-18));
-        String today = String.valueOf(Date.today());
-        return [
-            SELECT Id, Name, PersonContactId, CRM_Person__r.Name, CRM_Person__r.INT_DateOfBirth__c
-            FROM Account
-            WHERE
-                IsPersonAccount = TRUE
-                AND CRM_Person__r.Name IN :childIdents
-                AND CRM_Person__r.INT_Confidential__c = 'UGRADERT'
-                AND CRM_Person__r.INT_DateOfBirth__c > :adultBirthDate
-                AND CRM_Person__r.INT_DateOfBirth__c <= :today
-            ORDER BY Name
-        ];
+        return new RepresentedAccounts().children(childIdents);
     }
 
     private static Set<String> verifiedChildIdents() {
@@ -185,7 +172,26 @@ public with sharing class stoPersonContext {
         return stoHelperClass.handledError('Kunne ikke hente barn du kan representere. Prøv igjen senere.');
     }
 
+    // nks-foreldreansvar decides who a parent may represent, so represented accounts are read without record sharing.
     private without sharing class RepresentedAccounts {
+        public List<Account> children(Set<String> verifiedChildIdents) {
+            // PersonHandler stores birth dates as ISO strings, not Account.PersonBirthdate.
+            String adultBirthDate = String.valueOf(Date.today().addYears(-18));
+            String today = String.valueOf(Date.today());
+            return [
+                SELECT Id, Name, PersonContactId, CRM_Person__r.Name, CRM_Person__r.INT_DateOfBirth__c
+                FROM Account
+                WHERE
+                    IsPersonAccount = TRUE
+                    AND CRM_Person__r.Name IN :verifiedChildIdents
+                    AND CRM_Person__r.INT_Confidential__c = 'UGRADERT'
+                    AND CRM_Person__r.INT_DateOfBirth__c > :adultBirthDate
+                    AND CRM_Person__r.INT_DateOfBirth__c <= :today
+                WITH SYSTEM_MODE
+                ORDER BY Name
+            ];
+        }
+
         public List<Account> find(String personIdentifier) {
             return [
                 SELECT Id, PersonContactId, CRM_Person__r.INT_Confidential__c, CRM_Person__r.INT_DateOfBirth__c

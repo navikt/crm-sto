@@ -286,13 +286,7 @@ public with sharing class stoPersonContextTest {
     }
 
     private static void assertReturnedAccounts(List<stoPersonContext.PersonOption> options, Set<String> idents) {
-        Map<Id, Account> expectedAccounts = new Map<Id, Account>(
-            [
-                SELECT Id, CRM_Person__r.Name
-                FROM Account
-                WHERE IsPersonAccount = TRUE AND CRM_Person__r.Name IN :idents
-            ]
-        );
+        Map<Id, Account> expectedAccounts = new Map<Id, Account>(new FixtureAccounts().find(idents));
         Assert.areEqual(idents.size(), expectedAccounts.size(), 'All expected test accounts must be accessible');
         Assert.areEqual(expectedAccounts.size(), options.size(), 'Return only matching eligible Person Accounts');
         Set<Id> actualAccountIds = new Set<Id>();
@@ -302,6 +296,18 @@ public with sharing class stoPersonContextTest {
             Assert.areEqual(expectedAccounts.get(option.value).CRM_Person__r.Name, option.representedPersonIdentifier);
         }
         Assert.areEqual(expectedAccounts.keySet(), actualAccountIds);
+    }
+
+    // Expected accounts are read independently of the parent's record sharing, like the code under test.
+    private without sharing class FixtureAccounts {
+        public List<Account> find(Set<String> idents) {
+            return [
+                SELECT Id, CRM_Person__r.Name
+                FROM Account
+                WHERE IsPersonAccount = TRUE AND CRM_Person__r.Name IN :idents
+                WITH SYSTEM_MODE
+            ];
+        }
     }
 
     @isTest
@@ -328,13 +334,12 @@ public with sharing class stoPersonContextTest {
             Assert.isFalse(account(BUSINESS_IDENT).IsPersonAccount);
             Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE INT_PersonIdent__c = :UNSHARED_CHILD_IDENT]);
             List<stoPersonContext.PersonOption> options = stoPersonContext.getRepresentableChildren();
-            assertReturnedAccounts(options, new Set<String>{ FIRST_CHILD_IDENT, SECOND_CHILD_IDENT });
+            // The service decides representation, so a child without a record share for the parent is still listed.
+            Set<String> expectedIdents = new Set<String>{ FIRST_CHILD_IDENT, SECOND_CHILD_IDENT, UNSHARED_CHILD_IDENT };
+            assertReturnedAccounts(options, expectedIdents);
             Assert.areEqual(firstChild.Id, options[0].value, 'Options remain sorted by Salesforce account name');
             Assert.areEqual(firstChild.Name + ' (8 år)', options[0].label);
-            assertReturnedAccounts(
-                stoPersonContext.getRepresentableChildren(),
-                new Set<String>{ FIRST_CHILD_IDENT, SECOND_CHILD_IDENT }
-            );
+            assertReturnedAccounts(stoPersonContext.getRepresentableChildren(), expectedIdents);
         }
         Assert.areEqual(1, mock.calls, 'Reuse the service response within the same user transaction');
         Test.stopTest();
@@ -929,13 +934,9 @@ public with sharing class stoPersonContextTest {
     }
 
     @isTest
-    static void openThreadLookupRejectsUnrelatedAndInvisibleAccountsTest() {
+    static void openThreadLookupRejectsUnrelatedAccountsTest() {
         User viewer = parent();
-        Set<Id> rejectedAccountIds = new Set<Id>{
-            account(UNRETURNED_CHILD_IDENT).Id,
-            account(UNSHARED_CHILD_IDENT).Id,
-            account(BUSINESS_IDENT).Id
-        };
+        Set<Id> rejectedAccountIds = new Set<Id>{ account(UNRETURNED_CHILD_IDENT).Id, account(BUSINESS_IDENT).Id };
         BarnMock mock = new BarnMock(
             200,
             barnBody(new List<String>{ FIRST_CHILD_IDENT, UNSHARED_CHILD_IDENT, BUSINESS_IDENT })
@@ -1042,5 +1043,87 @@ public with sharing class stoPersonContextTest {
         stoPersonContext.PersonOption option = new stoPersonContext.PersonOption(child);
 
         Assert.areEqual('12345678910', option.representedPersonIdentifier);
+    }
+
+    private static Set<Id> inboxRecordIds(Map<String, Object> page) {
+        Set<Id> ids = new Set<Id>();
+        for (String key : new List<String>{ 'recent', 'older' }) {
+            for (Object item : (List<Object>) page.get(key)) {
+                Map<String, Object> card = (Map<String, Object>) JSON.deserializeUntyped(JSON.serialize(item));
+                ids.add((Id) card.get('recordId'));
+            }
+        }
+        return ids;
+    }
+
+    @isTest
+    static void inboxShowsVerifiedChildRecordsWithoutRecordSharingTest() {
+        User viewer = parent();
+        Account child = account(UNSHARED_CHILD_IDENT);
+        Thread__c thread = lookupThread(child, 'Familie', 'STO', true);
+        Conversation_Note__c note = new Conversation_Note__c(
+            CRM_Account__c = child.Id,
+            CRM_Is_Read__c = false,
+            CRM_Created_By_Ident__c = 'A123456',
+            CRM_Conversation_Note__c = 'Samtalereferat for barnet'
+        );
+        insert as system note;
+        Test.setMock(HttpCalloutMock.class, new BarnMock(200, barnBody(new List<String>{ UNSHARED_CHILD_IDENT })));
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
+            Map<String, Object> page = stoInboxHelper.getAccessibleInboxPage(child.Id, null, null);
+            Assert.areEqual(new Set<Id>{ thread.Id, note.Id }, inboxRecordIds(page));
+            Assert.areEqual(2, ((List<Object>) page.get('recent')).size(), 'Open thread and unread note are recent');
+            Assert.isFalse((Boolean) page.get('hasMore'));
+        }
+        Test.stopTest();
+    }
+
+    @isTest
+    static void inboxRejectsAccountNotReturnedByServiceTest() {
+        User viewer = parent();
+        Account child = account(UNRETURNED_CHILD_IDENT);
+        lookupThread(child, 'Familie', 'STO', true);
+        Test.setMock(HttpCalloutMock.class, new BarnMock(200, barnBody(new List<String>{ FIRST_CHILD_IDENT })));
+        Test.startTest();
+        System.runAs(viewer) {
+            try {
+                stoInboxHelper.getAccessibleInboxPage(child.Id, null, null);
+                Assert.fail('Only children confirmed by nks-foreldreansvar may be read');
+            } catch (AuraHandledException error) {
+                Assert.areEqual('Du har ikke tilgang til samtalene for denne personen.', error.getMessage());
+            }
+        }
+        Test.stopTest();
+    }
+
+    @isTest
+    static void inboxPaginatesOwnThreadsWithCursorTest() {
+        User viewer = parent();
+        Account self = account(PARENT_IDENT);
+        Set<Id> threadIds = new Set<Id>{
+            lookupThread(self, 'Familie', 'STO', true).Id,
+            lookupThread(self, 'Familie', 'STO', true).Id
+        };
+        stoInboxHelper.PAGE_SIZE = 1;
+        Test.startTest();
+        System.runAs(viewer) {
+            Map<String, Object> first = stoInboxHelper.getAccessibleInboxPage(null, null, null);
+            Assert.isTrue((Boolean) first.get('hasMore'));
+            Set<Id> firstIds = inboxRecordIds(first);
+            Assert.areEqual(1, firstIds.size());
+            Map<String, Object> next = stoInboxHelper.getNextInboxPage(
+                null,
+                (Id) first.get('beforeThreadId'),
+                (Id) first.get('beforeNoteId')
+            );
+            Assert.isFalse((Boolean) next.get('hasMore'));
+            Set<Id> allIds = inboxRecordIds(next);
+            Assert.areEqual(1, allIds.size());
+            allIds.addAll(firstIds);
+            Assert.areEqual(threadIds, allIds, 'The cursor returns the remaining thread exactly once');
+        }
+        Test.stopTest();
     }
 }

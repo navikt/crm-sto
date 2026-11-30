@@ -1,8 +1,6 @@
 import { LightningElement, wire, api } from 'lwc';
 import { CurrentPageReference, NavigationMixin } from 'lightning/navigation';
-// ToDo(backend): Add stoInboxHelper.getAccessibleInboxPage with authorized Account-scoped queries and Read sharing.
 import getInboxPage from '@salesforce/apex/stoInboxHelper.getAccessibleInboxPage';
-// ToDo(backend): Add stoInboxHelper.getNextInboxPage with the same authorization and bounded keyset cursors.
 import getNextInboxPage from '@salesforce/apex/stoInboxHelper.getNextInboxPage';
 import getRepresentableChildren from '@salesforce/apex/stoPersonContext.getRepresentableChildren';
 import { logNavigationEvent, getComponentName, setDecoratorParams } from 'c/inboxAmplitude';
@@ -153,7 +151,6 @@ export default class StoMessageInbox extends NavigationMixin(LightningElement) {
     };
 
     applyPage(page, append) {
-        // ToDo(backend): Return recent/older arrays, both cursors and hasMore, with legacy unread counts and sender fields.
         const incomingIds = new Set([...page.older, ...page.recent].map((thread) => thread.recordId));
         this.threads = [
             ...(append ? (this.threads || []).filter((thread) => !incomingIds.has(thread.recordId)) : []),

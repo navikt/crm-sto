@@ -41,25 +41,19 @@ public with sharing class stoInboxHelperTest {
     }
 
     @isTest
-    static void getAccessibleInboxPageNotImplementedTest() {
+    static void inboxPageRequiresPersonAccountUserTest() {
         Test.startTest();
-        try {
-            stoInboxHelper.getAccessibleInboxPage(null, null, null);
-            Assert.fail('The placeholder must not return a fake empty or unauthorized inbox page.');
-        } catch (AuraHandledException error) {
-            Assert.areEqual('Accessible inbox page backend is not implemented yet.', error.getMessage());
-        }
-        Test.stopTest();
-    }
-
-    @isTest
-    static void getNextInboxPageNotImplementedTest() {
-        Test.startTest();
-        try {
-            stoInboxHelper.getNextInboxPage(null, null, null);
-            Assert.fail('The placeholder must not return a fake next page.');
-        } catch (AuraHandledException error) {
-            Assert.areEqual('Next inbox page backend is not implemented yet.', error.getMessage());
+        for (Integer i = 0; i < 2; i++) {
+            try {
+                if (i == 0) {
+                    stoInboxHelper.getAccessibleInboxPage(null, null, null);
+                } else {
+                    stoInboxHelper.getNextInboxPage(null, null, null);
+                }
+                Assert.fail('A user without a person account must not get an inbox page.');
+            } catch (AuraHandledException error) {
+                Assert.areEqual('Du har ikke tilgang til samtalene for denne personen.', error.getMessage());
+            }
         }
         Test.stopTest();
     }
