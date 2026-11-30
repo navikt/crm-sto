@@ -1099,31 +1099,39 @@ public with sharing class stoPersonContextTest {
     }
 
     @isTest
-    static void inboxPaginatesOwnThreadsWithCursorTest() {
+    static void ownInboxFollowsRecordSharingAndPaginatesTest() {
         User viewer = parent();
         Account self = account(PARENT_IDENT);
-        Set<Id> threadIds = new Set<Id>{
-            lookupThread(self, 'Familie', 'STO', true).Id,
-            lookupThread(self, 'Familie', 'STO', true).Id
-        };
+        // Owned by the test runner, so only org sharing can make it visible to the parent.
+        lookupThread(self, 'Familie', 'STO', true);
         stoInboxHelper.PAGE_SIZE = 1;
-        Test.startTest();
         System.runAs(viewer) {
-            Map<String, Object> first = stoInboxHelper.getAccessibleInboxPage(null, null, null);
-            Assert.isTrue((Boolean) first.get('hasMore'));
-            Set<Id> firstIds = inboxRecordIds(first);
-            Assert.areEqual(1, firstIds.size());
-            Map<String, Object> next = stoInboxHelper.getNextInboxPage(
-                null,
-                (Id) first.get('beforeThreadId'),
-                (Id) first.get('beforeNoteId')
-            );
-            Assert.isFalse((Boolean) next.get('hasMore'));
-            Set<Id> allIds = inboxRecordIds(next);
-            Assert.areEqual(1, allIds.size());
-            allIds.addAll(firstIds);
-            Assert.areEqual(threadIds, allIds, 'The cursor returns the remaining thread exactly once');
+            lookupThread(self, 'Familie', 'STO', true);
+            lookupThread(self, 'Familie', 'STO', true);
+            Set<Id> visibleIds = new Map<Id, Thread__c>([SELECT Id FROM Thread__c WHERE CRM_Account__c = :self.Id])
+                .keySet();
+            Test.startTest();
+            Map<String, Object> page = stoInboxHelper.getAccessibleInboxPage(null, null, null);
+            Assert.isTrue((Boolean) page.get('hasMore'));
+            Set<Id> allIds = new Set<Id>();
+            for (Integer i = 0; i < 5; i++) {
+                Set<Id> pageIds = inboxRecordIds(page);
+                Assert.areEqual(1, pageIds.size());
+                Assert.isFalse(allIds.removeAll(pageIds), 'The cursor returns each thread exactly once');
+                allIds.addAll(pageIds);
+                if (!(Boolean) page.get('hasMore')) {
+                    break;
+                }
+                page = stoInboxHelper.getNextInboxPage(
+                    null,
+                    (Id) page.get('beforeThreadId'),
+                    (Id) page.get('beforeNoteId')
+                );
+            }
+            Assert.isFalse((Boolean) page.get('hasMore'));
+            Assert.areEqual(visibleIds, allIds, 'The own inbox shows exactly what record sharing allows');
+            Assert.areEqual(0, Limits.getCallouts(), 'The own inbox must not call the family service');
+            Test.stopTest();
         }
-        Test.stopTest();
     }
 }

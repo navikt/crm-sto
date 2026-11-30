@@ -25,17 +25,28 @@ public with sharing class stoInboxHelper {
     private static Map<String, Object> inboxPage(Id representedAccountId, Id beforeThreadId, Id beforeNoteId) {
         // Throws unless the account is the viewer's own or a child confirmed by nks-foreldreansvar.
         Id selectedAccountId = stoPersonContext.resolveAccountId(representedAccountId);
-        return new AuthorizedInbox(selectedAccountId, stoPersonContext.currentUser().ContactId)
-            .page(beforeThreadId, beforeNoteId);
+        User viewer = stoPersonContext.currentUser();
+        InboxQuery query = new InboxQuery(selectedAccountId, viewer.ContactId);
+        if (selectedAccountId == viewer.AccountId) {
+            return query.page(beforeThreadId, beforeNoteId);
+        }
+        return new RepresentedInbox().page(query, beforeThreadId, beforeNoteId);
     }
 
-    // A parent with confirmed parental responsibility sees everything on the child's account, so the queries
-    // bypass record sharing. Only call after the account has been authorized through stoPersonContext.
-    private without sharing class AuthorizedInbox {
+    // A parent with confirmed parental responsibility sees everything on the child's account, so the child's
+    // inbox bypasses record sharing. Only use after the account has been authorized through stoPersonContext.
+    private without sharing class RepresentedInbox {
+        public Map<String, Object> page(InboxQuery query, Id threadId, Id noteId) {
+            return query.page(threadId, noteId);
+        }
+    }
+
+    // Record sharing follows the caller: with sharing for the viewer's own inbox, without for a represented child.
+    private inherited sharing class InboxQuery {
         private final Id accountId;
         private final Id viewerContactId;
 
-        public AuthorizedInbox(Id accountId, Id viewerContactId) {
+        public InboxQuery(Id accountId, Id viewerContactId) {
             this.accountId = accountId;
             this.viewerContactId = viewerContactId;
         }
