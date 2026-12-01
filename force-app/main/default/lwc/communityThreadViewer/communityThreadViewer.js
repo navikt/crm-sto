@@ -14,6 +14,7 @@ export default class CommunityThreadViewer extends LightningElement {
     @api errorList = { title: '', errors: [] };
     @api logAmplitudeEvent = false;
 
+    skrivTilOssUrl = resolveNavUrls('https://www.nav.no/skriv-til-oss');
     buttonDisabled = false;
     isSending = false;
     messageValue;
