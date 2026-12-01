@@ -66,6 +66,20 @@ public with sharing class stoPersonContextTest {
         }
     }
 
+    private class FamilyMock implements HttpCalloutMock {
+        public BarnMock listing;
+        public VerificationMock verification;
+
+        public FamilyMock(List<String> childIdents, Boolean canRepresent) {
+            listing = new BarnMock(200, barnBody(childIdents));
+            verification = new VerificationMock(200, '{"kanRepresentere":' + canRepresent + '}');
+        }
+
+        public HttpResponse respond(HttpRequest request) {
+            return request.getEndpoint().endsWith('/barn') ? listing.respond(request) : verification.respond(request);
+        }
+    }
+
     @TestSetup
     static void setup() {
         List<Profile> fixtureProfiles = [
@@ -627,6 +641,7 @@ public with sharing class stoPersonContextTest {
 
     @isTest
     static void representedIdentityRequiresUniquePersonAccountTest() {
+        User viewer = parent();
         Account child = account(FIRST_CHILD_IDENT);
         Assert.areEqual(child.Id, stoPersonContext.getRepresentedAccountIdentity(FIRST_CHILD_IDENT).accountId);
         Account duplicate = new Account(
@@ -642,6 +657,15 @@ public with sharing class stoPersonContextTest {
             Assert.fail('Two Person Accounts for one person must not resolve arbitrarily.');
         } catch (stoHelperClass.ChildAccountNotFoundException expected) {
             Assert.isFalse(expected.getMessage().contains(FIRST_CHILD_IDENT));
+        }
+        Test.setMock(HttpCalloutMock.class, new BarnMock(200, barnBody(new List<String>{ FIRST_CHILD_IDENT })));
+        System.runAs(viewer) {
+            try {
+                stoPersonContext.getRepresentableChildren();
+                Assert.fail('Duplicate Person Accounts must not appear as selectable children.');
+            } catch (AuraHandledException expected) {
+                Assert.isFalse(expected.getMessage().contains(FIRST_CHILD_IDENT));
+            }
         }
     }
 
@@ -890,7 +914,7 @@ public with sharing class stoPersonContextTest {
         insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
         Test.startTest();
         System.runAs(viewer) {
-            Test.setMock(HttpCalloutMock.class, new BarnMock(200, barnBody(new List<String>{ FIRST_CHILD_IDENT })));
+            Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
             List<stoInboxHelper.thread> byAccount = stoInboxHelper.getAccessibleOpenThreadsForPerson(
                 'familie',
                 'STO',
@@ -912,15 +936,26 @@ public with sharing class stoPersonContextTest {
     @isTest
     static void openThreadLookupAuthorizesSelectedChildTest() {
         User viewer = parent();
-        Account child = account(FIRST_CHILD_IDENT);
-        BarnMock mock = new BarnMock(200, barnBody(new List<String>{ FIRST_CHILD_IDENT }));
+        Account child = account(UNSHARED_CHILD_IDENT);
+        Thread__c childThread = lookupThread(child, 'Familie', 'STO', false);
+        insert new Message__c(
+            CRM_Thread__c = childThread.Id,
+            CRM_Message_Text__c = 'Child started this hidden conversation',
+            CRM_From_Contact__c = child.PersonContactId,
+            CRM_Type__c = 'Message'
+        );
+        lookupThread(account(PARENT_IDENT), 'Familie', 'STO', true);
+        lookupThread(account(FIRST_CHILD_IDENT), 'Familie', 'STO', true);
+        lookupThread(child, 'Helse', 'STO', true);
+        lookupThread(child, 'Familie', 'BTO', true);
+        lookupThread(child, 'Familie', 'STO', false);
+        FamilyMock mock = new FamilyMock(new List<String>{ UNSHARED_CHILD_IDENT }, true);
+        mock.verification.childIdentifier = UNSHARED_CHILD_IDENT;
         Test.setMock(HttpCalloutMock.class, mock);
         Test.startTest();
         System.runAs(viewer) {
-            // Resolve the child before message DML; subsequent lookups reuse the transaction's service response.
-            stoPersonContext.getRepresentableChildren();
-            Thread__c childThread = lookupThread(child, 'Familie', 'STO', true);
-            lookupThread(account(PARENT_IDENT), 'Familie', 'STO', true);
+            Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :childThread.Id]);
             List<stoInboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson(
                 'Familie',
                 'STO',
@@ -928,8 +963,13 @@ public with sharing class stoPersonContextTest {
             );
             Assert.areEqual(1, threads.size());
             Assert.areEqual(childThread.Id, threads[0].recordId);
+            Assert.areEqual(child.Name + ' startet samtalen', threads[0].inboxSenderLabel);
+            Assert.areEqual('Child started this hidden conversation', threads[0].latestmessage.messageText);
+            Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :childThread.Id]);
         }
-        Assert.areEqual(1, mock.calls);
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
         Test.stopTest();
     }
 
@@ -954,6 +994,62 @@ public with sharing class stoPersonContextTest {
             }
         }
         Assert.areEqual(1, mock.calls);
+        Test.stopTest();
+    }
+
+    @isTest
+    static void accountLookupReverifiesPreviouslyListedChildTest() {
+        User viewer = parent();
+        Id childId = account(FIRST_CHILD_IDENT).Id;
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, false);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(1, stoPersonContext.getRepresentableChildren().size());
+            try {
+                stoInboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', childId);
+                Assert.fail('A previous child listing must not authorize a denied conversation lookup.');
+            } catch (stoHelperClass.NoParentalResponsibilityException expected) {
+                Assert.isNotNull(expected.getMessage());
+            }
+        }
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
+        Test.stopTest();
+    }
+
+    @isTest
+    static void inboxReverifiesPreviouslyListedChildTest() {
+        User viewer = parent();
+        Id childId = account(FIRST_CHILD_IDENT).Id;
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, false);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(1, stoPersonContext.getRepresentableChildren().size());
+            try {
+                stoInboxHelper.getAccessibleInbox(childId);
+                Assert.fail('A previous child listing must not authorize a denied inbox lookup.');
+            } catch (stoHelperClass.NoParentalResponsibilityException expected) {
+                Assert.isNotNull(expected.getMessage());
+            }
+        }
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
+        Test.stopTest();
+    }
+
+    @isTest
+    static void selfLookupPreservesSharingTest() {
+        User viewer = parent();
+        Account self = account(PARENT_IDENT);
+        Thread__c hiddenThread = lookupThread(self, 'Familie', 'STO', true);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :hiddenThread.Id]);
+            Assert.areEqual(0, stoInboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
+            Assert.areEqual(0, Limits.getCallouts());
+        }
         Test.stopTest();
     }
 
@@ -1060,7 +1156,13 @@ public with sharing class stoPersonContextTest {
     static void inboxShowsVerifiedChildRecordsWithoutRecordSharingTest() {
         User viewer = parent();
         Account child = account(UNSHARED_CHILD_IDENT);
-        Thread__c thread = lookupThread(child, 'Familie', 'STO', true);
+        Thread__c thread = lookupThread(child, 'Familie', 'STO', false);
+        insert new Message__c(
+            CRM_Thread__c = thread.Id,
+            CRM_Message_Text__c = 'Child started this hidden conversation',
+            CRM_From_Contact__c = child.PersonContactId,
+            CRM_Type__c = 'Message'
+        );
         Conversation_Note__c note = new Conversation_Note__c(
             CRM_Account__c = child.Id,
             CRM_Is_Read__c = false,
@@ -1068,14 +1170,24 @@ public with sharing class stoPersonContextTest {
             CRM_Conversation_Note__c = 'Samtalereferat for barnet'
         );
         insert as system note;
-        Test.setMock(HttpCalloutMock.class, new BarnMock(200, barnBody(new List<String>{ UNSHARED_CHILD_IDENT })));
+        FamilyMock mock = new FamilyMock(new List<String>{ UNSHARED_CHILD_IDENT }, true);
+        mock.verification.childIdentifier = UNSHARED_CHILD_IDENT;
+        Test.setMock(HttpCalloutMock.class, mock);
         Test.startTest();
         System.runAs(viewer) {
             Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
             Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(child.Id);
             Assert.areEqual(new Set<Id>{ thread.Id, note.Id }, inboxRecordIds(inbox));
             Assert.areEqual(2, ((List<Object>) inbox.get('recent')).size(), 'Open thread and unread note are recent');
+            for (Object item : (List<Object>) inbox.get('recent')) {
+                Map<String, Object> card = (Map<String, Object>) item;
+                if ((Id) card.get('recordId') == thread.Id) {
+                    Assert.areEqual(child.Name + ' startet samtalen', card.get('inboxSenderLabel'));
+                }
+            }
         }
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
         Test.stopTest();
     }
 

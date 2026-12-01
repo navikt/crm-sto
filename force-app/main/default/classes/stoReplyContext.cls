@@ -64,12 +64,16 @@ public with sharing class stoReplyContext {
     }
 
     public static Map<Id, String> inboxSenderLabels(Set<Id> threadIds) {
+        return inboxSenderLabelsFromContexts(threadContexts(threadIds).values());
+    }
+
+    public static Map<Id, String> inboxSenderLabelsFromContexts(List<Thread__c> threads) {
         Map<Id, String> labels = new Map<Id, String>();
-        if (threadIds.isEmpty()) {
+        if (threads.isEmpty()) {
             return labels;
         }
         Id viewerContactId = stoPersonContext.currentUser().ContactId;
-        for (Thread__c record : threadContexts(threadIds).values()) {
+        for (Thread__c record : threads) {
             labels.put(
                 record.Id,
                 senderLabel(viewerContactId, record.Messages__r.isEmpty() ? null : record.Messages__r[0])
@@ -156,14 +160,18 @@ public with sharing class stoReplyContext {
     }
 
     private static Map<Id, Thread__c> threadContexts(Set<Id> threadIds) {
-        Set<Id> requestedIds = threadIds.clone();
-        requestedIds.remove(null);
-        if (requestedIds.isEmpty()) {
-            return new Map<Id, Thread__c>();
-        }
-        // Inserting the first message can change the original sender in this transaction; do not cache these records.
-        return new Map<Id, Thread__c>(
-            [
+        return new Map<Id, Thread__c>(new ThreadContexts().find(threadIds));
+    }
+
+    public inherited sharing class ThreadContexts {
+        public List<Thread__c> find(Set<Id> threadIds) {
+            Set<Id> requestedIds = threadIds.clone();
+            requestedIds.remove(null);
+            if (requestedIds.isEmpty()) {
+                return new List<Thread__c>();
+            }
+            // Inserting the first message can change the original sender in this transaction; do not cache these records.
+            return [
                 SELECT
                     Id,
                     CRM_Thread_Type__c,
@@ -183,8 +191,8 @@ public with sharing class stoReplyContext {
                     )
                 FROM Thread__c
                 WHERE Id IN :requestedIds
-            ]
-        );
+            ];
+        }
     }
 
     public static String senderLabel(Id viewerContactId, Message__c firstMessage) {

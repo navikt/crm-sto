@@ -91,6 +91,8 @@ private class stoHelperClass_Test {
     private static stoHelperClass.ThreadData getRepresentationData() {
         stoHelperClass.ThreadData info = getThreadData();
         info.representedPersonIdentifier = '12345678911';
+        info.theme = 'Familie';
+        info.inboxTheme = 'Familie og barn';
         return info;
     }
 
@@ -380,6 +382,8 @@ private class stoHelperClass_Test {
     @IsTest
     static void representationQuotaUsesChildRatherThanParent() {
         stoHelperClass.ThreadData info = getThreadData();
+        info.theme = 'Familie';
+        info.inboxTheme = 'Familie og barn';
         setCurrentUserAccountIdentity('12345678911');
         for (Integer i = 0; i < STO_ThreadPolicy.MAX_THREAD_COUNT_STO; i++) {
             stoHelperClass.createThread(info);
@@ -394,6 +398,46 @@ private class stoHelperClass_Test {
         } catch (stoHelperClass.MaxThreadLimitReachedException e) {
             Assert.areEqual(3, [SELECT COUNT() FROM Thread__c]);
         }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void representationRejectsUnsupportedThemesBeforeVerification() {
+        stoHelperClass.ThreadData info = getRepresentationData();
+        Test.startTest();
+        info.theme = 'Arbeid';
+        info.inboxTheme = 'Arbeid';
+        assertInvalid(info);
+        info.theme = 'Helse';
+        info.inboxTheme = 'Pleiepenger for sykt barn';
+        assertInvalid(info);
+        info.type = 'BTO';
+        info.inboxTheme = 'Sykepenger';
+        assertInvalid(info);
+        info.theme = 'Pensjon';
+        info.inboxTheme = 'Barnepensjon';
+        assertInvalid(info);
+        info.theme = 'Familie';
+        info.inboxTheme = 'Grunnstønad eller hjelpestønad';
+        assertInvalid(info);
+        Assert.areEqual(0, Limits.getCallouts());
+        Assert.areEqual(0, [SELECT COUNT() FROM Thread__c]);
+        Assert.areEqual(0, [SELECT COUNT() FROM Message__c]);
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void representationAllowsApprovedBtoTheme() {
+        stoHelperClass.ThreadData info = getRepresentationData();
+        info.type = 'BTO';
+        info.theme = 'Pensjon';
+        info.inboxTitle = 'Meld fra om endring';
+        info.inboxTheme = 'Støtte til gjenlevende';
+        Test.setMock(HttpCalloutMock.class, new RepresentationMock(200, '{"kanRepresentere":true}'));
+        Test.startTest();
+        Thread__c thread = stoHelperClass.createThread(info);
+        Assert.areEqual('BTO', thread.CRM_Thread_Type__c);
+        Assert.areEqual(getContact('12345678911').AccountId, thread.CRM_Account__c);
         Test.stopTest();
     }
 

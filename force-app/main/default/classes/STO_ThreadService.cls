@@ -8,6 +8,9 @@ public with sharing class STO_ThreadService {
             stoHelperClass.logError('Thread creation rejected: represented person identifier is blank.');
             throw new stoHelperClass.InvalidThreadDataException('A represented person identifier is required.');
         }
+        if (representedIdentifier != null) {
+            STO_ThreadPolicy.validateRepresentation(threadType, category, info.inboxTheme);
+        }
         stoPersonContext.AccountIdentity threadAccountIdentity = stoPersonContext.resolveThreadAccountIdentity(
             representedIdentifier
         );

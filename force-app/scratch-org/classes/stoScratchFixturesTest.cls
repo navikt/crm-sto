@@ -101,7 +101,7 @@ private class stoScratchFixturesTest {
         User viewer = viewer();
         Test.setMock(
             HttpCalloutMock.class,
-            new SingleRequestMock(200, 'OK', '{"barn":[{"ident":"12345678904"},{"ident":"12345678905"}]}', null)
+            new SingleRequestMock(200, 'OK', '{"barn":[{"ident":"12345678904"},{"ident":"12345678905"}],"kanRepresentere":true}', null)
         );
         Test.startTest();
         System.runAs(viewer) {

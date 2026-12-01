@@ -10,7 +10,7 @@ public with sharing class stoInboxHelper {
         // Throws unless the account is the viewer's own or a child confirmed by nks-foreldreansvar.
         Id selectedAccountId = stoPersonContext.resolveAccountId(representedAccountId);
         User viewer = stoPersonContext.currentUser();
-        InboxQuery query = new InboxQuery(selectedAccountId, viewer.ContactId);
+        InboxQuery query = new InboxQuery(selectedAccountId);
         if (selectedAccountId == viewer.AccountId) {
             return query.inbox();
         }
@@ -28,11 +28,9 @@ public with sharing class stoInboxHelper {
     // Record sharing follows the caller: with sharing for the viewer's own inbox, without for a represented child.
     private inherited sharing class InboxQuery {
         private final Id accountId;
-        private final Id viewerContactId;
 
-        public InboxQuery(Id accountId, Id viewerContactId) {
+        public InboxQuery(Id accountId) {
             this.accountId = accountId;
-            this.viewerContactId = viewerContactId;
         }
 
         public Map<String, Object> inbox() {
@@ -111,39 +109,11 @@ public with sharing class stoInboxHelper {
         }
 
         private Map<Id, String> senderLabels(Set<Id> threadIds) {
-            Map<Id, String> labels = new Map<Id, String>();
-            if (threadIds.isEmpty()) {
-                return labels;
-            }
-            for (Thread__c record : [
-                SELECT
-                    Id,
-                    (
-                        SELECT CRM_From_Contact__c, CRM_From_Contact__r.Name
-                        FROM Messages__r
-                        WHERE
-                            CRM_Type__c = 'Message'
-                            AND (CRM_External_Message__c = TRUE
-                            OR CRM_From_Contact__c != NULL)
-                        ORDER BY CRM_Sent_date__c ASC, CreatedDate ASC, Id ASC
-                        LIMIT 1
-                    )
-                FROM Thread__c
-                WHERE Id IN :threadIds
-            ]) {
-                labels.put(
-                    record.Id,
-                    stoReplyContext.senderLabel(
-                        viewerContactId,
-                        record.Messages__r.isEmpty() ? null : record.Messages__r[0]
-                    )
-                );
-            }
-            return labels;
+            return stoReplyContext.inboxSenderLabelsFromContexts(new stoReplyContext.ThreadContexts().find(threadIds));
         }
     }
 
-    @AuraEnabled(cacheable=true)
+    @AuraEnabled
     public static List<thread> getAccessibleOpenThreadsForPerson(
         String category,
         String threadType,
@@ -152,51 +122,85 @@ public with sharing class stoInboxHelper {
         String validCategory = STO_ThreadPolicy.validateCategory(category);
         STO_ThreadPolicy.getThreadTypes(threadType);
         Id selectedAccountId = stoPersonContext.resolveAccountId(representedAccountId);
-        return getOpenThreadsForAccount(validCategory, threadType, selectedAccountId);
+        return getAuthorizedOpenThreads(validCategory, threadType, selectedAccountId);
+    }
+
+    public static List<thread> getOpenThreadsForPerson(
+        String category,
+        String threadType,
+        String representedPersonIdentifier
+    ) {
+        String validCategory = STO_ThreadPolicy.validateCategory(category);
+        STO_ThreadPolicy.getThreadTypes(threadType);
+        stoPersonContext.AccountIdentity identity = stoPersonContext.resolveThreadAccountIdentity(
+            representedPersonIdentifier
+        );
+        return getAuthorizedOpenThreads(validCategory, threadType, identity.accountId);
+    }
+
+    private static List<thread> getAuthorizedOpenThreads(String category, String threadType, Id selectedAccountId) {
+        if (selectedAccountId == stoPersonContext.getCurrentUserAccountIdentity().accountId) {
+            return getOpenThreadsForAccount(category, threadType, selectedAccountId);
+        }
+        return new RepresentedOpenThreads().find(category, threadType, selectedAccountId);
     }
 
     public static List<thread> getOpenThreadsForAccount(String category, String threadType, Id selectedAccountId) {
-        String validCategory = STO_ThreadPolicy.validateCategory(category);
-        List<String> allowedTypes = STO_ThreadPolicy.getThreadTypes(threadType);
-        List<Thread__c> openThreads = [
-            SELECT
-                Id,
-                LastModifiedDate,
-                CRM_Number_of_unread_Messages__c,
-                CRM_Latest_Message_Datetime__c,
-                CRM_Closed_Date__c,
-                STO_ExternalName__c,
-                CRM_Is_Closed__c,
-                CRM_Thread_Type__c,
-                CRM_Related_Object__c,
-                Name,
-                NKS_Inbox_Title__c,
-                NKS_Inbox_Theme__c,
-                (
-                    SELECT Id, CRM_Message_Text__c, CRM_External_Message__c
-                    FROM Messages__r
-                    WHERE CRM_Type__c = 'Message' OR CRM_Type__c = 'Info'
-                    ORDER BY CRM_Sent_Datetime_Formula__c DESC, Id DESC
-                    LIMIT 1
-                )
-            FROM Thread__c
-            WHERE
-                CRM_Is_Closed__c = FALSE
-                AND CRM_Thread_Type__c IN :allowedTypes
-                AND STO_Category__c = :validCategory
-                AND CRM_Account__c = :selectedAccountId
-            ORDER BY CRM_Latest_Message_Datetime__c DESC, Id DESC
-        ];
-        Map<Id, String> senderLabels = stoReplyContext.inboxSenderLabels(new Map<Id, Thread__c>(openThreads).keySet());
-        List<thread> result = new List<thread>();
-        for (Thread__c record : openThreads) {
-            thread item = formatThread(record);
-            if (item != null) {
-                item.inboxSenderLabel = senderLabels.get(record.Id);
-                result.add(item);
-            }
+        return new OpenThreads().find(category, threadType, selectedAccountId);
+    }
+
+    private without sharing class RepresentedOpenThreads {
+        public List<thread> find(String category, String threadType, Id selectedAccountId) {
+            return new OpenThreads().find(category, threadType, selectedAccountId);
         }
-        return result;
+    }
+
+    private inherited sharing class OpenThreads {
+        public List<thread> find(String category, String threadType, Id selectedAccountId) {
+            String validCategory = STO_ThreadPolicy.validateCategory(category);
+            List<String> allowedTypes = STO_ThreadPolicy.getThreadTypes(threadType);
+            List<Thread__c> openThreads = [
+                SELECT
+                    Id,
+                    LastModifiedDate,
+                    CRM_Number_of_unread_Messages__c,
+                    CRM_Latest_Message_Datetime__c,
+                    CRM_Closed_Date__c,
+                    STO_ExternalName__c,
+                    CRM_Is_Closed__c,
+                    CRM_Thread_Type__c,
+                    CRM_Related_Object__c,
+                    Name,
+                    NKS_Inbox_Title__c,
+                    NKS_Inbox_Theme__c,
+                    (
+                        SELECT Id, CRM_Message_Text__c, CRM_External_Message__c
+                        FROM Messages__r
+                        WHERE CRM_Type__c = 'Message' OR CRM_Type__c = 'Info'
+                        ORDER BY CRM_Sent_Datetime_Formula__c DESC, Id DESC
+                        LIMIT 1
+                    )
+                FROM Thread__c
+                WHERE
+                    CRM_Is_Closed__c = FALSE
+                    AND CRM_Thread_Type__c IN :allowedTypes
+                    AND STO_Category__c = :validCategory
+                    AND CRM_Account__c = :selectedAccountId
+                ORDER BY CRM_Latest_Message_Datetime__c DESC, Id DESC
+            ];
+            List<Thread__c> contexts = new stoReplyContext.ThreadContexts()
+                .find(new Map<Id, Thread__c>(openThreads).keySet());
+            Map<Id, String> senderLabels = stoReplyContext.inboxSenderLabelsFromContexts(contexts);
+            List<thread> result = new List<thread>();
+            for (Thread__c record : openThreads) {
+                thread item = formatThread(record);
+                if (item != null) {
+                    item.inboxSenderLabel = senderLabels.get(record.Id);
+                    result.add(item);
+                }
+            }
+            return result;
+        }
     }
 
     @AuraEnabled(cacheable=true)

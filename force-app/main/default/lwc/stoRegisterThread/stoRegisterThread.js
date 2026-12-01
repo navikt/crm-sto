@@ -9,6 +9,7 @@ import { getRecord, getFieldValue } from 'lightning/uiRecordApi';
 import USER_ID from '@salesforce/user/Id';
 import USER_NAME_FIELD from '@salesforce/schema/User.Name';
 import getRepresentableChildren from '@salesforce/apex/stoPersonContext.getRepresentableChildren';
+import allowsRepresentation from '@salesforce/apex/stoHelperClass.allowsRepresentation';
 import { publish, MessageContext } from 'lightning/messageService';
 import globalModalOpen from '@salesforce/messageChannel/globalModalOpen__c';
 import basepath from '@salesforce/community/basePath';
@@ -57,32 +58,6 @@ const spinnerReasonTextMap = {
     load: 'Laster samtaler. Vennligst vent.'
 };
 const SELF_PERSON_VALUE = 'self';
-
-// STO: group-level eligibility from your requirement.
-// NOTE: existing STO "Ufør" is treated as Uføretrygd.
-const STO_REPRESENTATION_THEME_GROUPS = new Set([
-    'Helse og sykdom',
-    'Familie og barn',
-    'Hjelpemidler og tilrettelegging',
-    'Pensjon',
-    'Ufør'
-]);
-
-// TODO(representation-policy): Confirm the final approved eligibility matrix. The frontend configuration must also be enforced by Apex.
-const BTO_REPRESENTATION_RULES = {
-    Helse: {
-        mode: 'themes',
-        themes: new Set(['Grunnstønad eller hjelpestønad', 'Yrkesskade'])
-    },
-    Pensjon: {
-        mode: 'themes',
-        themes: new Set(['Støtte til gjenlevende']) // ToDo: Confirm if this theme is correct
-    },
-    Ufør: {
-        mode: 'themes',
-        themes: new Set(['Uføretrygd'])
-    }
-};
 
 const REPRESENTATION_INFORMATION =
     'Du kan sende meldinger til Nav på vegne av barn du har foreldreansvar for. Når barnet fyller 18 år, kan du ikke lenger se meldingene du har sendt på barnets vegne. Du kan heller ikke ha dialog med Nav på vegne av barnet.';
@@ -193,7 +168,6 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
             sykepenger: { category: 'Helse', theme: 'Sykepenger eller reisetilskudd' },
             utland: { category: 'Internasjonal', theme: 'Bor eller jobber i utlandet' },
             yrkesskade: { category: 'Helse', theme: 'Yrkesskade' }
-            // TODO(representation-routing): Add the approved Barnepensjon route with category 'Pensjon' and theme 'Barnepensjon'. Eligibility is configured, but no matching route exists here yet.
         },
         // Trekke en søknad
         'trekke-soknad': {
@@ -292,7 +266,9 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
     personSelectionConfirmed = false;
     representationLoaded = false;
     representationLoadFailed = false;
-    // TODO(backend-ready): Populate only with verified server-returned account selections.
+    representationAllowed = false;
+    representationPolicyKey;
+    representationPolicyLoadFailed = false;
     representableChildren = [];
     personSelectionError = '';
     threadLoadFailed = false;
@@ -425,7 +401,25 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
         }
     }
 
-    // TODO(backend-ready): Keep explicit loading/error states for the real responsibility lookup.
+    @wire(allowsRepresentation, {
+        threadType: '$threadTypeToMake',
+        category: '$originalCategory',
+        inboxTheme: '$originalThemeToShow'
+    })
+    wiredRepresentationPolicy({ data, error }) {
+        if (error) {
+            this.representationAllowed = false;
+            this.representationPolicyKey = this.currentRepresentationPolicyKey;
+            this.representationPolicyLoadFailed = true;
+            console.error('Could not load representation policy:', error);
+        } else if (data !== undefined) {
+            this.representationAllowed = data === true;
+            this.representationPolicyKey = this.currentRepresentationPolicyKey;
+            this.representationPolicyLoadFailed = false;
+        }
+        this.loadOpenThreads();
+    }
+
     @wire(getRepresentableChildren)
     wiredChildren({ data, error }) {
         if (error) {
@@ -485,7 +479,6 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
     resetPersonContext() {
         this.selectedPersonValue = SELF_PERSON_VALUE;
         this.personSelectionConfirmed = false;
-        // TODO(backend-ready): Preserve loaded authorization when resetting only the route/form.
         this.personSelectionError = '';
         this.threadLoadFailed = false;
 
@@ -670,8 +663,6 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
      * @Author Lars Petter Johnsen
      */
     submitRequest() {
-        // ToDo(backend): Create subject/sender shares without scratch substitutions.
-        // TODO(backend-ready): A lookup failure must not block self submission or silently convert a child submission.
         if (!this.hasPersonContext || this.threadLoadFailed || this.shouldShowSpinner) {
             return;
         }
@@ -995,8 +986,7 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
     }
 
     get shouldShowSpinner() {
-        // TODO(backend-ready): Wait for authorization before querying or displaying a person form.
-        const loadingPeople = !this.representationLoaded;
+        const loadingPeople = !this.representationLoaded || !this.representationPolicyLoaded;
 
         const loadingThreads = this.hasPersonContext && this.isThreadDataLoading;
 
@@ -1040,31 +1030,20 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
     }
 
     get allowsRepresentation() {
-        if (!this.canRepresentChildren) {
-            return false;
-        }
+        return (
+            this.representationPolicyLoaded &&
+            this.canRepresentChildren &&
+            this.representationAllowed &&
+            !this.representationPolicyLoadFailed
+        );
+    }
 
-        if (this.threadTypeToMake === 'STO') {
-            // The special Hjelpemidler route belongs to the same eligible group.
-            const themeGroup =
-                this.originalThemeToShow === 'Hjelpemidler'
-                    ? 'Hjelpemidler og tilrettelegging'
-                    : this.originalThemeToShow;
+    get currentRepresentationPolicyKey() {
+        return JSON.stringify([this.threadTypeToMake, this.originalCategory, this.originalThemeToShow]);
+    }
 
-            return STO_REPRESENTATION_THEME_GROUPS.has(themeGroup);
-        }
-
-        if (this.threadTypeToMake === 'BTO') {
-            const rule = BTO_REPRESENTATION_RULES[this.originalCategory];
-
-            if (!rule) {
-                return false;
-            }
-
-            return rule.mode === 'all' || rule.themes.has(this.originalThemeToShow);
-        }
-
-        return false;
+    get representationPolicyLoaded() {
+        return this.representationPolicyKey === this.currentRepresentationPolicyKey;
     }
 
     /**
@@ -1072,7 +1051,6 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
      */
 
     get canRepresentChildren() {
-        // TODO(backend-ready): Keep dropdown visibility based on server-authorized children.
         return this.representableChildren.length > 0;
     }
 
@@ -1081,27 +1059,26 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
     }
 
     get personOptions() {
-        // TODO(backend-ready): Preserve self plus verified children; no client-side family fixtures.
         return [{ label: this.selfPersonLabel, value: SELF_PERSON_VALUE }, ...this.representableChildren];
     }
 
     get threadQueryCategory() {
-        // TODO(backend-ready): Query real child threads after confirming the authorized person.
         return !this.isLoading && this.validQueryParameter && this.hasPersonContext ? this.category : undefined;
     }
 
     get hasPersonContext() {
-        // TODO(backend-ready): Self remains available on optional lookup failure; an unverified child never becomes self.
         return (
             this.representationLoaded &&
-            (!this.representationLoadFailed || this.selectedPersonValue === SELF_PERSON_VALUE) &&
+            this.representationPolicyLoaded &&
+            ((!this.representationLoadFailed && !this.representationPolicyLoadFailed) ||
+                this.selectedPersonValue === SELF_PERSON_VALUE) &&
             this.personOptions.some((option) => option.value === this.selectedPersonValue) &&
+            (this.selectedPersonValue === SELF_PERSON_VALUE || this.allowsRepresentation) &&
             (!this.allowsRepresentation || this.personSelectionConfirmed)
         );
     }
 
     get representedPersonId() {
-        // TODO(backend-ready): Preserve null=self / Account ID=child contract.
         // undefined: no confirmed person context.
         // null: authenticated user.
         // Otherwise: an account returned by the authorized person lookup.
@@ -1109,9 +1086,7 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
             return undefined;
         }
 
-        return this.selectedPersonValue === SELF_PERSON_VALUE || !this.allowsRepresentation
-            ? null
-            : this.selectedPersonValue;
+        return this.selectedPersonValue === SELF_PERSON_VALUE ? null : this.selectedPersonValue;
     }
 
     get representedPersonIdentifier() {
@@ -1136,8 +1111,14 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
     }
 
     get showRepresentationLoadError() {
-        // TODO(backend-ready): Surface lookup errors even before any children are returned.
-        return this.representationLoadFailed;
+        return (
+            this.representationLoadFailed ||
+            this.representationPolicyLoadFailed ||
+            (this.representationLoaded &&
+                this.selectedPersonValue !== SELF_PERSON_VALUE &&
+                (!this.personOptions.some((option) => option.value === this.selectedPersonValue) ||
+                    (this.representationPolicyLoaded && !this.representationAllowed)))
+        );
     }
 
     get selectedPersonLabel() {
@@ -1157,7 +1138,6 @@ export default class StoRegisterThread extends NavigationMixin(LightningElement)
     }
 
     get descriptionTextArea() {
-        // TODO(backend-ready): Keep the readability notice separated from the full session-loss notice.
         let description =
             'Teksten lagres ikke automatisk. Hvis du er på denne siden i mer enn 30 minutter, kan du bli logget ut og miste det du har skrevet.';
         return this.isWritingForChild
