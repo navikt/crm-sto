@@ -800,6 +800,31 @@ public with sharing class stoPersonContextTest {
         Test.stopTest();
     }
 
+    @isTest
+    static void representedThreadCanBeCreatedWithoutAccountSharingTest() {
+        User viewer = parent();
+        Account child = account(UNSHARED_CHILD_IDENT);
+        VerificationMock mock = new VerificationMock(200, '{"kanRepresentere":true}');
+        mock.childIdentifier = UNSHARED_CHILD_IDENT;
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
+            stoHelperClass.ThreadData info = representedThreadData();
+            info.representedPersonIdentifier = UNSHARED_CHILD_IDENT;
+            Thread__c thread = stoHelperClass.createThread(info);
+            Assert.areEqual(child.Id, thread.CRM_Account__c);
+            Assert.areEqual(child.PersonContactId, thread.CRM_Contact__c);
+        }
+        Test.stopTest();
+        Message__c message = [
+            SELECT CRM_From_Contact__c
+            FROM Message__c
+            WHERE CRM_Thread__r.CRM_Account__c = :child.Id
+        ];
+        Assert.areEqual(viewer.ContactId, message.CRM_From_Contact__c);
+    }
+
     private static Thread__c lookupThread(Account subject, String category, String type, Boolean withMessage) {
         Id recordTypeId = Thread__c.SObjectType.getDescribe()
             .getRecordTypeInfosByDeveloperName()
