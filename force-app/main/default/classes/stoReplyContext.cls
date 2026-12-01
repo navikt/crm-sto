@@ -22,6 +22,10 @@ public with sharing class stoReplyContext {
         if (thread == null) {
             throw unavailableThread();
         }
+        return fromThread(thread);
+    }
+
+    public static stoReplyContext fromThread(Thread__c thread) {
         User viewer = stoPersonContext.currentUser();
         stoReplyContext context = new stoReplyContext();
         context.isWritingForChild = viewer.ContactId != null && viewer.ContactId != thread.CRM_Contact__c;

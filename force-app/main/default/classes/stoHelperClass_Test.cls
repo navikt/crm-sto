@@ -581,6 +581,105 @@ private class stoHelperClass_Test {
     }
 
     @IsTest
+    static void threadViewPreservesMessageGroupingAndRejectsInvalidIds() {
+        Thread__c thread = stoHelperClass.createThread(getThreadData());
+        Contact sender = getContact('12345678910');
+        Datetime sent = System.now().addHours(1);
+        insert new List<Message__c>{
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'First',
+                CRM_From_Contact__c = sender.Id,
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Within an hour',
+                CRM_From_Contact__c = sender.Id,
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addMinutes(10)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'After an hour',
+                CRM_From_Contact__c = sender.Id,
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addHours(2)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Internal reply',
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addHours(3)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Event',
+                CRM_Type__c = 'Event',
+                CRM_Sent_date__c = sent.addHours(4)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'After event',
+                CRM_From_Contact__c = sender.Id,
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addHours(5)
+            )
+        };
+        Test.startTest();
+        stoThreadView.ViewData view = stoThreadView.getThreadView(thread.Id);
+        List<CRM_MessageHelperExperience.MessageGroupWrapper> expectedGroups = CRM_MessageHelperExperience.getGroupedMessagesFromThread(
+            thread.Id
+        );
+        Assert.areEqual(expectedGroups.size(), view.messageGroups.size(), 'Preserve message and event grouping');
+        for (Integer index = 0; index < expectedGroups.size(); index++) {
+            CRM_MessageHelperExperience.MessageGroupWrapper expected = expectedGroups[index];
+            CRM_MessageHelperExperience.MessageGroupWrapper actual = view.messageGroups[index];
+            Assert.areEqual(expected.type, actual.type, 'Group type at index ' + index);
+            Assert.areEqual(expected.blockId, actual.blockId, 'Group identity at index ' + index);
+            Assert.areEqual(expected.groupIsExternal, actual.groupIsExternal);
+            assertViewMessageEquals(expected.eventMessage, actual.eventMessage);
+            Assert.areEqual(expected.eventIsExternal, actual.eventIsExternal);
+            if (expected.groupMessages != null) {
+                Assert.areEqual(expected.groupMessages.size(), actual.groupMessages.size());
+                for (Integer messageIndex = 0; messageIndex < expected.groupMessages.size(); messageIndex++) {
+                    assertViewMessageEquals(
+                        expected.groupMessages[messageIndex].message,
+                        actual.groupMessages[messageIndex].message
+                    );
+                    Assert.areEqual(
+                        expected.groupMessages[messageIndex].showHeader,
+                        actual.groupMessages[messageIndex].showHeader,
+                        'Header for group ' + index + ', message ' + messageIndex
+                    );
+                }
+            }
+        }
+        Assert.isTrue(view.replyContext.canReply);
+        stoThreadView.markAsRead(thread.Id);
+        for (String invalidId : new List<String>{ null, 'invalid', String.valueOf(UserInfo.getUserId()) }) {
+            try {
+                stoThreadView.getThreadView(invalidId);
+                Assert.fail('Invalid thread IDs must fail explicitly');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual('A valid thread ID is required.', expected.getMessage());
+            }
+        }
+        Test.stopTest();
+    }
+
+    private static void assertViewMessageEquals(Message__c expected, Message__c actual) {
+        if (expected == null) {
+            Assert.isNull(actual);
+            return;
+        }
+        for (String field : expected.getPopulatedFieldsAsMap().keySet()) {
+            Assert.areEqual(expected.get(field), actual.get(field), 'Preserve message field ' + field);
+        }
+    }
+
+    @IsTest
     static void closeIntentDoesNotTrustClientCount() {
         setCurrentUserAccountIdentity('12345678910');
         stoHelperClass.putCloseIntent(100);

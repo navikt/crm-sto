@@ -18,10 +18,13 @@ export default class SharedComponent extends LightningElement {
     @api invalid;
     @api errorMessage;
     @api alertType;
+    @api alertText;
+    @api messageGroups;
     @api maxLength;
     @api description;
     @api labelText;
     @api errorList;
+    @api clearText;
 
     render() {
         return template;

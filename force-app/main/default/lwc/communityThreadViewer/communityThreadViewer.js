@@ -1,20 +1,10 @@
-import { LightningElement, wire, api } from 'lwc';
-import getGroupedMessagesFromThread from '@salesforce/apex/CRM_MessageHelperExperience.getGroupedMessagesFromThread';
-import markAsRead from '@salesforce/apex/CRM_MessageHelperExperience.markAsRead';
-import { refreshApex } from '@salesforce/apex';
-import { getRecord, getFieldValue } from 'lightning/uiRecordApi';
+import { LightningElement, api } from 'lwc';
+import getThreadView from '@salesforce/apex/stoThreadView.getThreadView';
+import markAsRead from '@salesforce/apex/stoThreadView.markAsRead';
 import createThreadMessage from '@salesforce/apex/CRM_MessageHelperExperience.createThreadMessage';
 import closeThread from '@salesforce/apex/stoHelperClass.closeThread';
 import getCloseIntent from '@salesforce/apex/stoHelperClass.getCloseIntent';
-import getReplyContext from '@salesforce/apex/stoReplyContext.getReplyContext';
 import { resolveNavUrls } from 'c/navUrl';
-
-import THREAD_NAME_FIELD from '@salesforce/schema/Thread__c.STO_ExternalName__c';
-import THREAD_CLOSED_FIELD from '@salesforce/schema/Thread__c.CRM_Is_Closed__c';
-import THREAD_TYPE_FIELD from '@salesforce/schema/Thread__c.CRM_Type__c';
-import CATEGORY_FIELD from '@salesforce/schema/Thread__c.STO_Category__c';
-
-const fields = [THREAD_NAME_FIELD, THREAD_CLOSED_FIELD, THREAD_TYPE_FIELD, CATEGORY_FIELD];
 
 export default class CommunityThreadViewer extends LightningElement {
     @api recordId;
@@ -24,12 +14,10 @@ export default class CommunityThreadViewer extends LightningElement {
     @api errorList = { title: '', errors: [] };
     @api logAmplitudeEvent = false;
 
-    wiredMessages;
     buttonDisabled = false;
     isSending = false;
     messageValue;
     thread;
-    wiredThread;
     messageGroups;
     showSpinner = false;
     showCloseButton = false;
@@ -37,61 +25,64 @@ export default class CommunityThreadViewer extends LightningElement {
     replyContext;
     replyContextError;
 
-    @wire(getReplyContext, { threadId: '$recordId' })
-    wiredReplyContext({ data, error }) {
-        this.replyContext = data;
-        this.replyContextError = error
-            ? 'Vi kunne ikke hente hvem som kan svare i samtalen. Oppdater siden og prøv på nytt.'
-            : undefined;
-        if (error) console.error('Problem getting reply access:', error);
+    @api
+    get viewData() {
+        return this._viewData;
+    }
+
+    set viewData(value) {
+        this.applyViewData(value);
+    }
+
+    applyViewData(value) {
+        this._viewData = value;
+        this.thread = value?.thread;
+        this.messageGroups = value?.messageGroups;
+        this.replyContext = value?.replyContext;
+        this.replyContextError = undefined;
+        if (this.isConnected) {
+            this.updateCloseIntent();
+        }
+    }
+
+    async refreshThread() {
+        try {
+            this.applyViewData(await getThreadView({ recordId: this.recordId }));
+        } catch (error) {
+            this.applyViewData(undefined);
+            this.replyContextError = 'Vi kunne ikke hente samtalen. Oppdater siden og prøv på nytt.';
+            throw error;
+        }
     }
 
     connectedCallback() {
         this.referrer = document.referrer.toLowerCase();
-        markAsRead({ threadId: this.recordId }).catch((error) => {
+        markAsRead({ recordId: this.recordId }).catch((error) => {
             console.error('Could not mark thread as read:', error);
         });
+        this.updateCloseIntent();
+    }
+
+    async updateCloseIntent() {
+        const thread = this.thread;
+        const category = this.category;
+        this.showCloseButton = false;
+        if (!category) return;
+
+        try {
+            const closeIntent = await getCloseIntent({ category });
+            if (thread !== this.thread || !this.isConnected) return;
+            this.showCloseButton = Boolean(
+                closeIntent && this.referrer.includes(`skriv-til-oss?category=${category.toLowerCase()}`)
+            );
+        } catch (error) {
+            console.error('Problem on getting close intent: ', JSON.stringify(error));
+        }
     }
 
     renderedCallback() {
         if (this.showSpinner) {
             this.template.querySelector('c-ds-loader')?.focus();
-        }
-    }
-
-    @wire(getRecord, { recordId: '$recordId', fields })
-    wiredRecord(result) {
-        this.wiredThread = result;
-        const { error, data } = result;
-        if (data) {
-            this.thread = data;
-            if (this.category) {
-                getCloseIntent({ category: this.category })
-                    .then((closeIntent) => {
-                        if (
-                            this.referrer.includes(`skriv-til-oss?category=${this.category.toLowerCase()}`) &&
-                            closeIntent
-                        ) {
-                            this.showCloseButton = true;
-                        }
-                    })
-                    .catch((err) => {
-                        console.error('Problem on getting close intent: ', JSON.stringify(err));
-                    });
-            }
-        } else if (error) {
-            console.error('Problem getting thread record: ', error);
-        }
-    }
-
-    @wire(getGroupedMessagesFromThread, { threadId: '$recordId' })
-    wiredGroups(result) {
-        this.wiredMessages = result;
-        const { error, data } = result;
-        if (error) {
-            console.error('Problem getting message groups: ', error);
-        } else if (data) {
-            this.messageGroups = result.data;
         }
     }
 
@@ -102,12 +93,14 @@ export default class CommunityThreadViewer extends LightningElement {
     handlesuccess() {
         const textBoks = this.template.querySelector('c-ds-textarea');
         textBoks.clearText();
-        return refreshApex(this.wiredMessages);
+        return this.refreshThread();
     }
 
     handleMessageFailed() {
         this.buttonDisabled = true;
-        refreshApex(this.wiredMessages);
+        this.refreshThread().catch((error) => {
+            console.error('Problem refreshing thread:', error);
+        });
         // eslint-disable-next-line @lwc/lwc/no-api-reassignments
         this.errorList = {
             title: 'Denne samtalen har blitt avsluttet.',
@@ -235,7 +228,7 @@ export default class CommunityThreadViewer extends LightningElement {
         this.showSpinner = true;
         closeThread({ id: this.recordId })
             .then(() => {
-                return refreshApex(this.wiredThread);
+                return this.refreshThread();
             })
             .then(() => {
                 this.showSpinner = false;
@@ -250,7 +243,7 @@ export default class CommunityThreadViewer extends LightningElement {
     }
 
     get threadType() {
-        return getFieldValue(this.thread, THREAD_TYPE_FIELD);
+        return this.thread?.CRM_Type__c;
     }
 
     get isSTO() {
@@ -265,11 +258,11 @@ export default class CommunityThreadViewer extends LightningElement {
     }
 
     get name() {
-        return getFieldValue(this.thread, THREAD_NAME_FIELD);
+        return this.thread?.STO_ExternalName__c;
     }
 
     get closed() {
-        return getFieldValue(this.thread, THREAD_CLOSED_FIELD);
+        return this.thread?.CRM_Is_Closed__c;
     }
 
     get showClosedText() {
@@ -298,7 +291,7 @@ export default class CommunityThreadViewer extends LightningElement {
     }
 
     get category() {
-        return getFieldValue(this.thread, CATEGORY_FIELD);
+        return this.thread?.STO_Category__c;
     }
 
     get isWritingForChild() {
