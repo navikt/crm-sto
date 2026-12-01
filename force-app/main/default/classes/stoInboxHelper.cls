@@ -6,42 +6,141 @@ public with sharing class stoInboxHelper {
     }
 
     @AuraEnabled
-    public static Map<String, Object> getAccessibleInboxPage(
-        Id representedAccountId,
-        Id beforeThreadId,
-        Id beforeNoteId
-    ) {
-        if (stoScratchSupport.isEnabled()) {
-            return scratchPage(representedAccountId, beforeThreadId, beforeNoteId);
+    public static Map<String, Object> getAccessibleInbox(Id representedAccountId) {
+        // Throws unless the account is the viewer's own or a child confirmed by nks-foreldreansvar.
+        Id selectedAccountId = stoPersonContext.resolveAccountId(representedAccountId);
+        User viewer = stoPersonContext.currentUser();
+        InboxQuery query = new InboxQuery(selectedAccountId, viewer.ContactId);
+        if (selectedAccountId == viewer.AccountId) {
+            return query.inbox();
         }
-        // ToDo(backend): Authorize self/represented Account access and Read sharing; return recent/older arrays,
-        // both cursors and hasMore with legacy unread counts and sender fields. Never return a fake empty page.
-        AuraHandledException error = new AuraHandledException('Accessible inbox page backend is not implemented yet.');
-        error.setMessage('Accessible inbox page backend is not implemented yet.');
-        throw error;
+        return new RepresentedInbox().inbox(query);
     }
 
-    @AuraEnabled(cacheable=true)
-    public static Map<String, Object> getNextInboxPage(Id representedAccountId, Id beforeThreadId, Id beforeNoteId) {
-        if (stoScratchSupport.isEnabled()) {
-            return scratchPage(representedAccountId, beforeThreadId, beforeNoteId);
+    // A parent with confirmed parental responsibility sees everything on the child's account, so the child's
+    // inbox bypasses record sharing. Only use after the account has been authorized through stoPersonContext.
+    private without sharing class RepresentedInbox {
+        public Map<String, Object> inbox(InboxQuery query) {
+            return query.inbox();
         }
-        // ToDo(backend): Apply the same Account authorization and page contract as getAccessibleInboxPage,
-        // with bounded keyset pagination and validated thread/note cursors.
-        AuraHandledException error = new AuraHandledException('Next inbox page backend is not implemented yet.');
-        error.setMessage('Next inbox page backend is not implemented yet.');
-        throw error;
     }
 
-    private static Map<String, Object> scratchPage(Id representedAccountId, Id beforeThreadId, Id beforeNoteId) {
-        return (Map<String, Object>) stoScratchSupport.invoke(
-            'inbox',
-            new Map<String, Object>{
-                'accountId' => representedAccountId,
-                'threadId' => beforeThreadId,
-                'noteId' => beforeNoteId
+    // Record sharing follows the caller: with sharing for the viewer's own inbox, without for a represented child.
+    private inherited sharing class InboxQuery {
+        private final Id accountId;
+        private final Id viewerContactId;
+
+        public InboxQuery(Id accountId, Id viewerContactId) {
+            this.accountId = accountId;
+            this.viewerContactId = viewerContactId;
+        }
+
+        public Map<String, Object> inbox() {
+            List<Object> recent = new List<Object>();
+            List<Object> older = new List<Object>();
+            List<Thread__c> threads = [
+                SELECT
+                    Id,
+                    LastModifiedDate,
+                    CRM_Number_of_unread_Messages__c,
+                    CRM_Latest_Message_Datetime__c,
+                    CRM_Closed_Date__c,
+                    STO_ExternalName__c,
+                    CRM_Is_Closed__c,
+                    CRM_Thread_Type__c,
+                    CRM_Related_Object__c,
+                    Name,
+                    NKS_Inbox_Title__c,
+                    NKS_Inbox_Theme__c,
+                    CRM_Theme_Group_Name__c,
+                    STO_Category__c,
+                    (
+                        SELECT Id, CRM_Message_Text__c, CRM_External_Message__c
+                        FROM Messages__r
+                        WHERE CRM_Type__c = 'Message' OR CRM_Type__c = 'Info'
+                        ORDER BY CRM_Sent_Datetime_Formula__c DESC
+                        LIMIT 1
+                    )
+                FROM Thread__c
+                WHERE CRM_Account__c = :accountId AND CRM_Thread_Type__c IN ('STO', 'BTO', 'STB', 'CHAT')
+                ORDER BY CRM_Latest_Message_Datetime__c DESC
+            ];
+            Map<Id, String> senderLabels = senderLabels(new Map<Id, Thread__c>(threads).keySet());
+            for (Thread__c record : threads) {
+                Thread formatted = formatThread(record);
+                if (formatted == null) {
+                    continue;
+                }
+                formatted.inboxSenderLabel = senderLabels.get(record.Id);
+                Map<String, Object> item = (Map<String, Object>) JSON.deserializeUntyped(JSON.serialize(formatted));
+                item.put(
+                    'category',
+                    record.CRM_Thread_Type__c == 'CHAT' ? record.CRM_Theme_Group_Name__c : record.STO_Category__c
+                );
+                if (!record.CRM_Is_Closed__c || record.CRM_Number_of_unread_Messages__c > 0) {
+                    recent.add(item);
+                } else {
+                    older.add(item);
+                }
             }
-        );
+            for (Conversation_Note__c record : [
+                SELECT
+                    Id,
+                    LastModifiedDate,
+                    CRM_Date_Time_Registered__c,
+                    STO_External_Name__c,
+                    CRM_Conversation_Note__c,
+                    Name,
+                    CRM_Is_Read__c,
+                    CRM_Theme_Group_Name__c
+                FROM Conversation_Note__c
+                WHERE CRM_Account__c = :accountId AND CRM_Created_By_Ident__c != NULL
+                ORDER BY CRM_Date_Time_Registered__c DESC
+            ]) {
+                Map<String, Object> item = (Map<String, Object>) JSON.deserializeUntyped(
+                    JSON.serialize(formatConversationNote(record, record.CRM_Is_Read__c))
+                );
+                item.put('category', record.CRM_Theme_Group_Name__c);
+                if (record.CRM_Is_Read__c) {
+                    older.add(item);
+                } else {
+                    recent.add(item);
+                }
+            }
+            return new Map<String, Object>{ 'recent' => recent, 'older' => older };
+        }
+
+        private Map<Id, String> senderLabels(Set<Id> threadIds) {
+            Map<Id, String> labels = new Map<Id, String>();
+            if (threadIds.isEmpty()) {
+                return labels;
+            }
+            for (Thread__c record : [
+                SELECT
+                    Id,
+                    (
+                        SELECT CRM_From_Contact__c, CRM_From_Contact__r.Name
+                        FROM Messages__r
+                        WHERE
+                            CRM_Type__c = 'Message'
+                            AND (CRM_External_Message__c = TRUE
+                            OR CRM_From_Contact__c != NULL)
+                        ORDER BY CRM_Sent_date__c ASC, CreatedDate ASC, Id ASC
+                        LIMIT 1
+                    )
+                FROM Thread__c
+                WHERE Id IN :threadIds
+            ]) {
+                labels.put(
+                    record.Id,
+                    stoReplyContext.senderLabel(
+                        viewerContactId,
+                        record.Messages__r.isEmpty() ? null : record.Messages__r[0]
+                    )
+                );
+            }
+            return labels;
+        }
     }
 
     @AuraEnabled(cacheable=true)

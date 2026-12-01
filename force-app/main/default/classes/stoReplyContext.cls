@@ -187,7 +187,7 @@ public with sharing class stoReplyContext {
         );
     }
 
-    private static String senderLabel(Id viewerContactId, Message__c firstMessage) {
+    public static String senderLabel(Id viewerContactId, Message__c firstMessage) {
         if (firstMessage?.CRM_From_Contact__c == null || viewerContactId == firstMessage.CRM_From_Contact__c) {
             return null;
         }

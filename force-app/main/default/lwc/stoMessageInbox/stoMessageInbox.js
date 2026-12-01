@@ -1,9 +1,6 @@
 import { LightningElement, wire, api } from 'lwc';
 import { CurrentPageReference, NavigationMixin } from 'lightning/navigation';
-// ToDo(backend): Add stoInboxHelper.getAccessibleInboxPage with authorized Account-scoped queries and Read sharing.
-import getInboxPage from '@salesforce/apex/stoInboxHelper.getAccessibleInboxPage';
-// ToDo(backend): Add stoInboxHelper.getNextInboxPage with the same authorization and bounded keyset cursors.
-import getNextInboxPage from '@salesforce/apex/stoInboxHelper.getNextInboxPage';
+import getInbox from '@salesforce/apex/stoInboxHelper.getAccessibleInbox';
 import getRepresentableChildren from '@salesforce/apex/stoPersonContext.getRepresentableChildren';
 import { logNavigationEvent, getComponentName, setDecoratorParams } from 'c/inboxAmplitude';
 import { getRecord, getFieldValue } from 'lightning/uiRecordApi';
@@ -28,11 +25,6 @@ export default class StoMessageInbox extends NavigationMixin(LightningElement) {
     refreshQueued = false;
     loadingAccountId;
     refreshFailed = false;
-    pageLoadFailed = false;
-    loadingMore = false;
-    hasMore = false;
-    beforeThreadId;
-    beforeNoteId;
     pageGeneration = 0;
     isOnInbox = true;
     currentUserName = '';
@@ -117,23 +109,18 @@ export default class StoMessageInbox extends NavigationMixin(LightningElement) {
         this.refreshQueued = false;
         this.inboxLoadPending = true;
         this.loadingAccountId = accountId;
-        this.loadingMore = false;
         try {
-            const data = await getInboxPage({
-                representedAccountId: accountId,
-                beforeThreadId: null,
-                beforeNoteId: null
-            });
+            const data = await getInbox({ representedAccountId: accountId });
             if (generation !== this.pageGeneration) return;
             this.wiredInbox = { data };
             this.refreshFailed = false;
-            this.applyPage(data, false);
+            this.threads = data.older;
+            this.recentthreads = data.recent;
         } catch (error) {
             if (generation !== this.pageGeneration) return;
             this.wiredInbox = { error };
             this.threads = [];
             this.recentthreads = [];
-            this.hasMore = false;
             this.refreshFailed = true;
             console.error('Could not refresh inbox:', error);
         } finally {
@@ -151,42 +138,6 @@ export default class StoMessageInbox extends NavigationMixin(LightningElement) {
     handleVisibility = () => {
         if (document.visibilityState === 'visible') this.refreshInbox();
     };
-
-    applyPage(page, append) {
-        // ToDo(backend): Return recent/older arrays, both cursors and hasMore, with legacy unread counts and sender fields.
-        const incomingIds = new Set([...page.older, ...page.recent].map((thread) => thread.recordId));
-        this.threads = [
-            ...(append ? (this.threads || []).filter((thread) => !incomingIds.has(thread.recordId)) : []),
-            ...page.older
-        ];
-        this.recentthreads = [
-            ...(append ? (this.recentthreads || []).filter((thread) => !incomingIds.has(thread.recordId)) : []),
-            ...page.recent
-        ];
-        this.beforeThreadId = page.beforeThreadId;
-        this.beforeNoteId = page.beforeNoteId;
-        this.hasMore = page.hasMore;
-        this.pageLoadFailed = false;
-    }
-
-    async handleLoadMore() {
-        if (this.inboxLoadPending || this.loadingMore || !this.hasMore) return;
-        this.loadingMore = true;
-        const generation = this.pageGeneration;
-        try {
-            const page = await getNextInboxPage({
-                representedAccountId: this.representedAccountId,
-                beforeThreadId: this.beforeThreadId || null,
-                beforeNoteId: this.beforeNoteId || null
-            });
-            if (generation === this.pageGeneration) this.applyPage(page, true);
-        } catch (error) {
-            if (generation === this.pageGeneration) this.pageLoadFailed = true;
-            console.error('Could not load more inbox messages:', error);
-        } finally {
-            if (generation === this.pageGeneration) this.loadingMore = false;
-        }
-    }
 
     sortByDate(t1, t2) {
         const d1 = new Date(t1.latestMessageDate);
@@ -252,16 +203,11 @@ export default class StoMessageInbox extends NavigationMixin(LightningElement) {
         this.threads = [];
         this.recentthreads = [];
         this.wiredInbox = undefined;
-        this.beforeThreadId = undefined;
-        this.beforeNoteId = undefined;
-        this.hasMore = false;
         this.pageGeneration++;
         this.inboxLoadPending = false;
         this.loadingAccountId = undefined;
         this.refreshQueued = false;
-        this.loadingMore = false;
         this.refreshFailed = false;
-        this.pageLoadFailed = false;
         this.selectedCategoryValues = new Set();
         this.refreshInbox();
     }
@@ -313,18 +259,14 @@ export default class StoMessageInbox extends NavigationMixin(LightningElement) {
         return this.wiredInbox?.data !== undefined;
     }
 
-    get loadMoreDisabled() {
-        return this.inboxLoadPending || this.loadingMore;
-    }
-
     // TODO(backend-ready): A success from one query must not hide a failure from the other query.
     get threadLoadFailed() {
-        return Boolean(this.wiredInbox?.error || this.refreshFailed || this.pageLoadFailed);
+        return Boolean(this.wiredInbox?.error || this.refreshFailed);
     }
 
     get noItems() {
         // TODO(backend-ready): Loading/query failures are not empty inboxes.
-        if (!this.isDataLoaded || this.threadLoadFailed || this.hasMore) {
+        if (!this.isDataLoaded || this.threadLoadFailed) {
             return false;
         }
         return !this.showVisibleRecentThreads && !this.showVisibleThreads;

@@ -2,7 +2,7 @@
     <div class="inbox-wrapper">
         <h1 class="aksel-heading aksel-heading--xlarge header">{title}</h1>
         <c-nav-button
-             url={contactUsUrl}
+            url={contactUsUrl}
             title="Kontakt oss"
             log-amplitude-event
             onlogevent={handleContactUsClick}
@@ -84,17 +84,6 @@
             <div class="slds-var-p-vertical_large">
                 <c-ds-alert alert-type="info" alert-text={noItemsText}></c-ds-alert>
             </div>
-        </template>
-        <template lwc:if={hasMore}>
-            <p class="aksel-body-short">Viser et utvalg. Last inn flere for å se resten og flere kategorier.</p>
-            <button
-                class="aksel-button aksel-button--secondary aksel-button--medium"
-                type="button"
-                onclick={handleLoadMore}
-                disabled={loadMoreDisabled}
-            >
-                Last inn flere meldinger
-            </button>
         </template>
     </div>
 </template>
