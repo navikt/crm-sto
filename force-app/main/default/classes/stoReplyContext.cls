@@ -96,7 +96,7 @@ public with sharing class stoReplyContext {
         User viewer = stoPersonContext.currentUser();
         if (!isExternal(viewer))
             return;
-        Map<Id, Thread__c> byId = threadContexts(threadIds);
+        Map<Id, Thread__c> byId = senderCheckContexts(threadIds);
         List<String> supportedTypes = stoHelperClass.threadTypesFor('ALL');
         for (Message__c message : messages) {
             if (message.CRM_Type__c != null && message.CRM_Type__c != 'Message')
@@ -134,7 +134,7 @@ public with sharing class stoReplyContext {
         User viewer = stoPersonContext.currentUser();
         if (!isExternal(viewer))
             return;
-        Map<Id, Thread__c> byId = threadContexts(closingIds);
+        Map<Id, Thread__c> byId = senderCheckContexts(closingIds);
         for (Thread__c thread : changed) {
             if (closingIds.contains(thread.Id) && !isReplyAllowed(viewer, byId.get(thread.Id))) {
                 thread.addError(READ_ONLY_MESSAGE);
@@ -161,6 +161,18 @@ public with sharing class stoReplyContext {
 
     private static Map<Id, Thread__c> threadContexts(Set<Id> threadIds) {
         return new Map<Id, Thread__c>(new ThreadContexts().find(threadIds));
+    }
+
+    // A parent writing for a child usually cannot see the child's thread, so the original-sender check must not
+    // depend on record sharing. The rule itself still only lets the person who started the conversation write.
+    private static Map<Id, Thread__c> senderCheckContexts(Set<Id> threadIds) {
+        return new Map<Id, Thread__c>(new SenderCheckThreadContexts().find(threadIds));
+    }
+
+    private without sharing class SenderCheckThreadContexts {
+        public List<Thread__c> find(Set<Id> threadIds) {
+            return new ThreadContexts().find(threadIds);
+        }
     }
 
     public inherited sharing class ThreadContexts {

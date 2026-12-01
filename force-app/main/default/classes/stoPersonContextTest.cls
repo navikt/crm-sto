@@ -825,6 +825,28 @@ public with sharing class stoPersonContextTest {
         Assert.areEqual(viewer.ContactId, message.CRM_From_Contact__c);
     }
 
+    @isTest
+    static void originalSenderCanWriteToUnsharedChildThreadTest() {
+        User viewer = parent();
+        Account child = account(UNSHARED_CHILD_IDENT);
+        // Owned by the test runner, so the parent has no record access to the child's thread.
+        Thread__c thread = lookupThread(child, 'Familie', 'STO', false);
+        insert as system new Message__c(
+            CRM_Thread__c = thread.Id,
+            CRM_Message_Text__c = 'Started by the parent',
+            CRM_From_Contact__c = viewer.ContactId,
+            CRM_Type__c = 'Message'
+        );
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
+            Message__c reply = new Message__c(CRM_Thread__c = thread.Id, CRM_Message_Text__c = 'Reply');
+            stoReplyContext.checkMessages(new List<Message__c>{ reply });
+            Assert.isFalse(reply.hasErrors(), 'The original sender may write without record access to the thread');
+        }
+        Test.stopTest();
+    }
+
     private static Thread__c lookupThread(Account subject, String category, String type, Boolean withMessage) {
         Id recordTypeId = Thread__c.SObjectType.getDescribe()
             .getRecordTypeInfosByDeveloperName()
