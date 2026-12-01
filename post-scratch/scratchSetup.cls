@@ -79,9 +79,9 @@ Set<Id> userIds = new Set<Id>();
 for (User communityUser : usersByContact.values()) {
     userIds.add(communityUser.Id);
 }
-Set<String> permissionNames = new Set<String>{ 'STO_Experience', 'STO_Scratch_Fixtures' };
+Set<String> permissionNames = new Set<String>{ 'STO_Experience', 'STO_Scratch_Data_Access' };
 List<PermissionSet> permSets = [SELECT Id FROM PermissionSet WHERE Name IN :permissionNames];
-System.assertEquals(permissionNames.size(), permSets.size(), 'Deploy the scratch fixture permission set first.');
+System.assertEquals(permissionNames.size(), permSets.size(), 'Deploy the scratch data access permission set first.');
 Set<Id> permissionIds = new Map<Id, PermissionSet>(permSets).keySet();
 Set<String> existingAssignments = new Set<String>();
 for (PermissionSetAssignment assignment : [

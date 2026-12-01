@@ -1153,6 +1153,28 @@ public with sharing class stoPersonContextTest {
     }
 
     @isTest
+    static void emptyInboxForSelfAndAuthorizedChildTest() {
+        User viewer = parent();
+        Id childId = account(UNSHARED_CHILD_IDENT).Id;
+        FamilyMock mock = new FamilyMock(new List<String>{ UNSHARED_CHILD_IDENT }, true);
+        mock.verification.childIdentifier = UNSHARED_CHILD_IDENT;
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Map<String, Object> ownInbox = stoInboxHelper.getAccessibleInbox(null);
+            Assert.areEqual(0, ((List<Object>) ownInbox.get('recent')).size());
+            Assert.areEqual(0, ((List<Object>) ownInbox.get('older')).size());
+            Assert.areEqual(0, Limits.getCallouts(), 'Self lookup must not call the family service');
+            Map<String, Object> childInbox = stoInboxHelper.getAccessibleInbox(childId);
+            Assert.areEqual(0, ((List<Object>) childInbox.get('recent')).size());
+            Assert.areEqual(0, ((List<Object>) childInbox.get('older')).size());
+        }
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
+        Test.stopTest();
+    }
+
+    @isTest
     static void inboxShowsVerifiedChildRecordsWithoutRecordSharingTest() {
         User viewer = parent();
         Account child = account(UNSHARED_CHILD_IDENT);
@@ -1214,12 +1236,13 @@ public with sharing class stoPersonContextTest {
         User viewer = parent();
         Account self = account(PARENT_IDENT);
         // Owned by the test runner, so only org sharing can make it visible to the parent.
-        lookupThread(self, 'Familie', 'STO', true);
+        Thread__c hiddenThread = lookupThread(self, 'Familie', 'STO', true);
         System.runAs(viewer) {
             lookupThread(self, 'Familie', 'STO', true);
             lookupThread(self, 'Familie', 'STO', true);
             Set<Id> visibleIds = new Map<Id, Thread__c>([SELECT Id FROM Thread__c WHERE CRM_Account__c = :self.Id])
                 .keySet();
+            Assert.isFalse(visibleIds.contains(hiddenThread.Id));
             Test.startTest();
             Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(null);
             Assert.areEqual(
@@ -1228,7 +1251,23 @@ public with sharing class stoPersonContextTest {
                 'The own inbox shows exactly what record sharing allows'
             );
             Assert.areEqual(0, Limits.getCallouts(), 'The own inbox must not call the family service');
-            Test.stopTest();
         }
+        insert new Thread__Share(ParentId = hiddenThread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        System.runAs(viewer) {
+            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(null);
+            Assert.isTrue(inboxRecordIds(inbox).contains(hiddenThread.Id), 'A Read share makes the thread visible');
+            for (Object item : (List<Object>) inbox.get('recent')) {
+                Map<String, Object> card = (Map<String, Object>) item;
+                if ((Id) card.get('recordId') == hiddenThread.Id) {
+                    Assert.areEqual('Familie', card.get('category'));
+                    Assert.areEqual(
+                        'Open thread lookup test',
+                        ((Map<String, Object>) card.get('latestmessage')).get('messageText')
+                    );
+                }
+            }
+            Assert.areEqual(0, Limits.getCallouts(), 'Shared self threads must not call the family service');
+        }
+        Test.stopTest();
     }
 }

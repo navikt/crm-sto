@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <PermissionSet xmlns="http://soap.sforce.com/2006/04/metadata">
-    <customPermissions>
-        <enabled>true</enabled>
-        <name>STO_Scratch_Fixtures</name>
-    </customPermissions>
-    <description>Scratch-only fixture adapter. Does not grant record access or enable general integration mocks.</description>
+    <description>Read-only schema access for synthetic scratch users. Does not grant record access or enable integration mocks.</description>
     <fieldPermissions>
         <editable>false</editable>
         <field>Account.INT_PersonIdent__c</field>
@@ -141,7 +137,7 @@
         <readable>true</readable>
     </fieldPermissions>
     <hasActivationRequired>false</hasActivationRequired>
-    <label>STO scratch fixtures</label>
+    <label>STO scratch data access</label>
     <objectPermissions>
         <allowCreate>false</allowCreate>
         <allowDelete>false</allowDelete>
