@@ -595,7 +595,7 @@ public with sharing class stoPersonContextTest {
 
     private static void assertNoteUnavailable(Id noteId) {
         try {
-            stoConversationNoteView.getNoteView(noteId);
+            conversationNoteView.getNoteView(noteId);
             Assert.fail('Denied note requests must not return data');
         } catch (AuraHandledException expected) {
             Assert.areEqual('Conversation note not found or unavailable.', expected.getMessage());
@@ -624,14 +624,14 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         System.runAs(viewer) {
             Assert.areEqual(0, [SELECT COUNT() FROM Conversation_Note__c WHERE Id = :root.Id]);
-            stoConversationNoteView.ViewData view = stoConversationNoteView.getNoteView(root.Id);
+            conversationNoteView.ViewData view = conversationNoteView.getNoteView(root.Id);
             Assert.isFalse(view.isOwnNote);
             Assert.areEqual(root.Id, view.note.Id);
             Assert.areEqual('A conversation note for the owner', view.note.CRM_Conversation_Note__c);
             Assert.areEqual(root.CRM_Registered_Datetime_Formula__c, view.note.CRM_Registered_Datetime_Formula__c);
             Assert.areEqual(1, view.relatedNotes.size());
             Assert.areEqual(related.Id, view.relatedNotes[0].Id);
-            view = stoConversationNoteView.getNoteView(related.Id);
+            view = conversationNoteView.getNoteView(related.Id);
             Assert.areEqual(1, view.relatedNotes.size());
             Assert.areEqual(root.Id, view.relatedNotes[0].Id);
             Assert.areEqual(2, mock.verification.calls);
@@ -655,7 +655,7 @@ public with sharing class stoPersonContextTest {
         Test.setMock(HttpCalloutMock.class, mock);
         Test.startTest();
         System.runAs(viewer) {
-            Assert.areEqual(note.Id, stoConversationNoteView.getNoteView(note.Id).note.Id);
+            Assert.areEqual(note.Id, conversationNoteView.getNoteView(note.Id).note.Id);
             mock.verification.responseBody = '{"kanRepresentere":false}';
             assertNoteUnavailable(note.Id);
             Assert.areEqual(2, mock.verification.calls);
@@ -721,7 +721,7 @@ public with sharing class stoPersonContextTest {
             Assert.areEqual(0, [SELECT COUNT() FROM Conversation_Note__c WHERE Id = :hidden.Id]);
             stoPersonContext.currentUser();
             Integer queriesBefore = Limits.getQueries();
-            stoConversationNoteView.ViewData view = stoConversationNoteView.getNoteView(visible.Id);
+            conversationNoteView.ViewData view = conversationNoteView.getNoteView(visible.Id);
             Assert.areEqual(
                 2,
                 Limits.getQueries() - queriesBefore,
@@ -755,7 +755,7 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         for (String invalidId : new List<String>{ null, '', 'not-an-id', UserInfo.getUserId() }) {
             try {
-                stoConversationNoteView.getNoteView(invalidId);
+                conversationNoteView.getNoteView(invalidId);
                 Assert.fail('A conversation note ID is required');
             } catch (AuraHandledException expected) {
                 Assert.areEqual('A valid conversation note ID is required.', expected.getMessage());
@@ -1178,7 +1178,7 @@ public with sharing class stoPersonContextTest {
             Assert.areEqual(child.Id, identity.accountId);
             Assert.areEqual(child.PersonContactId, identity.contactId);
             Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
-            Assert.areEqual(0, stoInboxHelper.getOpenThreadsForAccount('Familie', 'STO', identity.accountId).size());
+            Assert.areEqual(0, inboxHelper.getOpenThreadsForAccount('Familie', 'STO', identity.accountId).size());
         }
         Assert.areEqual(1, mock.calls);
         Test.stopTest();
@@ -1349,20 +1349,16 @@ public with sharing class stoPersonContextTest {
             Thread__c bto = lookupThread(self, 'Familie', 'BTO', true);
 
             Test.startTest();
-            List<stoInboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson(
-                'Familie',
-                'STO',
-                null
-            );
+            List<inboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson('Familie', 'STO', null);
             Set<Id> actualIds = new Set<Id>();
-            for (stoInboxHelper.thread item : threads) {
+            for (inboxHelper.thread item : threads) {
                 actualIds.add(item.recordId);
                 Assert.isNotNull(item.latestmessage);
                 Assert.areEqual('Åpen', item.status);
                 Assert.isNull(item.inboxSenderLabel, 'The sender does not need a label for their own threads');
             }
             Assert.areEqual(new Set<Id>{ sto.Id, legacy.Id }, actualIds);
-            List<stoInboxHelper.thread> btoThreads = stoHelperClass.getAccessibleOpenThreadsForPerson(
+            List<inboxHelper.thread> btoThreads = stoHelperClass.getAccessibleOpenThreadsForPerson(
                 'Familie',
                 'BTO',
                 self.Id
@@ -1399,7 +1395,7 @@ public with sharing class stoPersonContextTest {
             Assert.areEqual(0, stoHelperClass.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
             Assert.areEqual(0, stoHelperClass.getOpenThreads('Familie', 'STO').size());
             Assert.areEqual(0, stoHelperClass.getOpenThreadsForPerson('Familie', 'STO', null).size());
-            Assert.areEqual(0, stoInboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
+            Assert.areEqual(0, inboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
             lookupThread(account(PARENT_IDENT), 'Familie', 'STO', false);
             Assert.areEqual(
                 0,
@@ -1427,13 +1423,13 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         System.runAs(viewer) {
             Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
-            List<stoInboxHelper.thread> byAccount = stoInboxHelper.getAccessibleOpenThreadsForPerson(
+            List<inboxHelper.thread> byAccount = inboxHelper.getAccessibleOpenThreadsForPerson(
                 'familie',
                 'STO',
                 child.Id
             );
             Test.setMock(HttpCalloutMock.class, new VerificationMock(200, '{"kanRepresentere":true}'));
-            List<stoInboxHelper.thread> byIdentifier = stoHelperClass.getOpenThreadsForPerson(
+            List<inboxHelper.thread> byIdentifier = stoHelperClass.getOpenThreadsForPerson(
                 'familie',
                 'STO',
                 FIRST_CHILD_IDENT
@@ -1468,7 +1464,7 @@ public with sharing class stoPersonContextTest {
         System.runAs(viewer) {
             Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
             Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :childThread.Id]);
-            List<stoInboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson(
+            List<inboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson(
                 'Familie',
                 'STO',
                 child.Id
@@ -1519,7 +1515,7 @@ public with sharing class stoPersonContextTest {
         System.runAs(viewer) {
             Assert.areEqual(1, stoPersonContext.getRepresentableChildren().size());
             try {
-                stoInboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', childId);
+                inboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', childId);
                 Assert.fail('A previous child listing must not authorize a denied conversation lookup.');
             } catch (stoHelperClass.NoParentalResponsibilityException expected) {
                 Assert.isNotNull(expected.getMessage());
@@ -1540,7 +1536,7 @@ public with sharing class stoPersonContextTest {
         System.runAs(viewer) {
             Assert.areEqual(1, stoPersonContext.getRepresentableChildren().size());
             try {
-                stoInboxHelper.getAccessibleInbox(childId);
+                inboxHelper.getAccessibleInbox(childId);
                 Assert.fail('A previous child listing must not authorize a denied inbox lookup.');
             } catch (stoHelperClass.NoParentalResponsibilityException expected) {
                 Assert.isNotNull(expected.getMessage());
@@ -1559,7 +1555,7 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         System.runAs(viewer) {
             Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :hiddenThread.Id]);
-            Assert.areEqual(0, stoInboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
+            Assert.areEqual(0, inboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
             Assert.areEqual(0, Limits.getCallouts());
         }
         Test.stopTest();
@@ -1673,11 +1669,11 @@ public with sharing class stoPersonContextTest {
         Test.setMock(HttpCalloutMock.class, mock);
         Test.startTest();
         System.runAs(viewer) {
-            Map<String, Object> ownInbox = stoInboxHelper.getAccessibleInbox(null);
+            Map<String, Object> ownInbox = inboxHelper.getAccessibleInbox(null);
             Assert.areEqual(0, ((List<Object>) ownInbox.get('recent')).size());
             Assert.areEqual(0, ((List<Object>) ownInbox.get('older')).size());
             Assert.areEqual(0, Limits.getCallouts(), 'Self lookup must not call the family service');
-            Map<String, Object> childInbox = stoInboxHelper.getAccessibleInbox(childId);
+            Map<String, Object> childInbox = inboxHelper.getAccessibleInbox(childId);
             Assert.areEqual(0, ((List<Object>) childInbox.get('recent')).size());
             Assert.areEqual(0, ((List<Object>) childInbox.get('older')).size());
         }
@@ -1710,7 +1706,7 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         System.runAs(viewer) {
             Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
-            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(child.Id);
+            Map<String, Object> inbox = inboxHelper.getAccessibleInbox(child.Id);
             Assert.areEqual(new Set<Id>{ thread.Id, note.Id }, inboxRecordIds(inbox));
             Assert.areEqual(2, ((List<Object>) inbox.get('recent')).size(), 'Open thread and unread note are recent');
             for (Object item : (List<Object>) inbox.get('recent')) {
@@ -1734,7 +1730,7 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         System.runAs(viewer) {
             try {
-                stoInboxHelper.getAccessibleInbox(child.Id);
+                inboxHelper.getAccessibleInbox(child.Id);
                 Assert.fail('Only children confirmed by nks-foreldreansvar may be read');
             } catch (AuraHandledException error) {
                 Assert.areEqual('Du har ikke tilgang til samtalene for denne personen.', error.getMessage());
@@ -1756,7 +1752,7 @@ public with sharing class stoPersonContextTest {
                 .keySet();
             Assert.isFalse(visibleIds.contains(hiddenThread.Id));
             Test.startTest();
-            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(null);
+            Map<String, Object> inbox = inboxHelper.getAccessibleInbox(null);
             Assert.areEqual(
                 visibleIds,
                 inboxRecordIds(inbox),
@@ -1766,7 +1762,7 @@ public with sharing class stoPersonContextTest {
         }
         insert new Thread__Share(ParentId = hiddenThread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
         System.runAs(viewer) {
-            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(null);
+            Map<String, Object> inbox = inboxHelper.getAccessibleInbox(null);
             Assert.isTrue(inboxRecordIds(inbox).contains(hiddenThread.Id), 'A Read share makes the thread visible');
             for (Object item : (List<Object>) inbox.get('recent')) {
                 Map<String, Object> card = (Map<String, Object>) item;

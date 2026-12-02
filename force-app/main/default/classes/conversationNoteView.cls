@@ -1,4 +1,4 @@
-public with sharing class stoConversationNoteView {
+public with sharing class conversationNoteView {
     @AuraEnabled
     public static ViewData getNoteView(String recordId) {
         Id noteId = validatedId(recordId);

@@ -92,8 +92,8 @@ public with sharing class stoHelperClass {
     }
 
     @AuraEnabled(cacheable=true)
-    public static List<stoInboxHelper.thread> getOpenThreads(String category, String threadType) {
-        return stoInboxHelper.getOpenThreadsForAccount(
+    public static List<inboxHelper.thread> getOpenThreads(String category, String threadType) {
+        return inboxHelper.getOpenThreadsForAccount(
             category,
             threadType,
             stoPersonContext.getCurrentUserAccountIdentity().accountId
@@ -101,12 +101,12 @@ public with sharing class stoHelperClass {
     }
 
     @AuraEnabled
-    public static List<stoInboxHelper.thread> getAccessibleOpenThreadsForPerson(
+    public static List<inboxHelper.thread> getAccessibleOpenThreadsForPerson(
         String category,
         String threadType,
         Id representedAccountId
     ) {
-        return stoInboxHelper.getAccessibleOpenThreadsForPerson(category, threadType, representedAccountId);
+        return inboxHelper.getAccessibleOpenThreadsForPerson(category, threadType, representedAccountId);
     }
 
     public static List<String> threadTypesFor(String threadType) {
@@ -114,12 +114,12 @@ public with sharing class stoHelperClass {
     }
 
     @AuraEnabled
-    public static List<stoInboxHelper.thread> getOpenThreadsForPerson(
+    public static List<inboxHelper.thread> getOpenThreadsForPerson(
         String category,
         String threadType,
         String representedPersonIdentifier
     ) {
-        return stoInboxHelper.getOpenThreadsForPerson(category, threadType, representedPersonIdentifier);
+        return inboxHelper.getOpenThreadsForPerson(category, threadType, representedPersonIdentifier);
     }
 
     @AuraEnabled

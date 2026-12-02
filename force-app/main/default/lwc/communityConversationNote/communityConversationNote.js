@@ -1,6 +1,6 @@
 import { LightningElement, api } from 'lwc';
-import getNoteView from '@salesforce/apex/stoConversationNoteView.getNoteView';
-import markAsRead from '@salesforce/apex/stoInboxHelper.markAsRead';
+import getNoteView from '@salesforce/apex/conversationNoteView.getNoteView';
+import markAsRead from '@salesforce/apex/inboxHelper.markAsRead';
 import { setDecoratorParams } from 'c/inboxAmplitude';
 
 export default class CommunityConversationNote extends LightningElement {

@@ -532,7 +532,7 @@ private class stoHelperClass_Test {
         stoHelperClass.createThread(info);
         Test.setMock(HttpCalloutMock.class, new RepresentationMock(200, '{"kanRepresentere":true}'));
         Test.startTest();
-        List<stoInboxHelper.thread> threads = stoHelperClass.getOpenThreadsForPerson('Arbeid', 'STO', '12345678911');
+        List<inboxHelper.thread> threads = stoHelperClass.getOpenThreadsForPerson('Arbeid', 'STO', '12345678911');
         Test.stopTest();
         Assert.areEqual(1, threads.size());
         Assert.areEqual(representedThread.Id, threads[0].recordId);

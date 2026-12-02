@@ -1,4 +1,4 @@
-public with sharing class stoInboxHelper {
+public with sharing class inboxHelper {
     private static Id accountId {
         get {
             return stoPersonContext.currentUser().AccountId;

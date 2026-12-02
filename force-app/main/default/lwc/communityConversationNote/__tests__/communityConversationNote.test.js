@@ -1,12 +1,12 @@
 import { createElement } from 'lwc';
 import { setImmediate } from 'timers';
 import CommunityConversationNote from 'c/communityConversationNote';
-import getNoteView from '@salesforce/apex/stoConversationNoteView.getNoteView';
-import markAsRead from '@salesforce/apex/stoInboxHelper.markAsRead';
+import getNoteView from '@salesforce/apex/conversationNoteView.getNoteView';
+import markAsRead from '@salesforce/apex/inboxHelper.markAsRead';
 import { setDecoratorParams } from 'c/inboxAmplitude';
 
-jest.mock('@salesforce/apex/stoConversationNoteView.getNoteView', () => ({ default: jest.fn() }), { virtual: true });
-jest.mock('@salesforce/apex/stoInboxHelper.markAsRead', () => ({ default: jest.fn() }), { virtual: true });
+jest.mock('@salesforce/apex/conversationNoteView.getNoteView', () => ({ default: jest.fn() }), { virtual: true });
+jest.mock('@salesforce/apex/inboxHelper.markAsRead', () => ({ default: jest.fn() }), { virtual: true });
 jest.mock('c/inboxAmplitude', () => ({ setDecoratorParams: jest.fn() }), { virtual: true });
 
 const flushPromises = () => new Promise((resolve) => setImmediate(resolve));

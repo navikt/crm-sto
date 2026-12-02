@@ -42,7 +42,7 @@ Activate/publish the Experience site as described in the root README, then use *
 
 Deploy the ordinary inbox backend and `force-app\scratch-org\permissionsets\STO_Scratch_Data_Access.permissionset-meta.xml`. The setup command assigns `STO_Experience` and this read-only schema permission set to the five synthetic community users. The additional schema access is retained for the minimal scratch community profiles; it grants no record access, enables no alternate backend, and does not change production permissions.
 
-`stoInboxHelper.getAccessibleInbox` returns the complete `recent` and `older` lists in every environment, without a scratch adapter or pagination. Self inboxes follow record sharing; verified child inboxes are read without record sharing after local eligibility and fresh `kanRepresentere` verification. Child listing and representation verification use `NKS_ForeldreansvarController`, so manual child scenarios require the integration service or its explicitly configured integration mocks.
+`inboxHelper.getAccessibleInbox` returns the complete `recent` and `older` lists in every environment, without a scratch adapter or pagination. Self inboxes follow record sharing; verified child inboxes are read without record sharing after local eligibility and fresh `kanRepresentere` verification. Child listing and representation verification use `NKS_ForeldreansvarController`, so manual child scenarios require the integration service or its explicitly configured integration mocks.
 
 For an already populated scratch org, after deploying the changes, run the following from the repository root (replace the target alias as needed):
 

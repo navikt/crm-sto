@@ -4,7 +4,7 @@ import StoRegisterThread from 'c/stoRegisterThread';
 import { CurrentPageReference } from 'lightning/navigation';
 import getRepresentableChildren from '@salesforce/apex/stoPersonContext.getRepresentableChildren';
 import allowsRepresentation from '@salesforce/apex/stoHelperClass.allowsRepresentation';
-import getOpenThreads from '@salesforce/apex/stoInboxHelper.getAccessibleOpenThreadsForPerson';
+import getOpenThreads from '@salesforce/apex/inboxHelper.getAccessibleOpenThreadsForPerson';
 import createThread from '@salesforce/apex/stoHelperClass.createThread';
 
 jest.mock(
@@ -37,7 +37,7 @@ jest.mock(
     { virtual: true }
 );
 jest.mock(
-    '@salesforce/apex/stoInboxHelper.getAccessibleOpenThreadsForPerson',
+    '@salesforce/apex/inboxHelper.getAccessibleOpenThreadsForPerson',
     () => ({ default: jest.fn().mockResolvedValue([]) }),
     { virtual: true }
 );
