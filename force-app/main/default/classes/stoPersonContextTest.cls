@@ -472,11 +472,69 @@ public with sharing class stoPersonContextTest {
         Test.setMock(HttpCalloutMock.class, mock);
         Test.startTest();
         System.runAs(viewer) {
+            stoPersonContext.currentUser();
+            Integer queriesBefore = Limits.getQueries();
             stoThreadView.ViewData view = stoThreadView.getThreadView(thread.Id);
+            Assert.areEqual(
+                2,
+                Limits.getQueries() - queriesBefore,
+                'Own-thread viewing must use one combined thread/reply-context query and one messages query'
+            );
             Assert.areEqual(thread.Id, view.thread.Id);
+            Assert.areEqual(
+                'A message for the thread owner',
+                view.messageGroups[0].groupMessages[0].message.CRM_Message_Text__c
+            );
             Assert.isTrue(view.replyContext.canReply);
             Assert.areEqual(0, mock.listing.calls);
             Assert.areEqual(0, mock.verification.calls);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void threadViewReplyContextIgnoresEarlierEventsAndInternalMessages() {
+        User viewer = parent();
+        Account child = account(FIRST_CHILD_IDENT);
+        Thread__c thread = threadForView(PARENT_IDENT);
+        Message__c original = [SELECT Id FROM Message__c WHERE CRM_Thread__c = :thread.Id];
+        Datetime sent = System.now();
+        update new Message__c(Id = original.Id, CRM_Sent_date__c = sent);
+        insert new List<Message__c>{
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Earlier event',
+                CRM_Type__c = 'Event',
+                CRM_From_Contact__c = child.PersonContactId,
+                CRM_Sent_date__c = sent.addMinutes(-2)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Earlier internal message',
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addMinutes(-1)
+            )
+        };
+        insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        Test.startTest();
+        System.runAs(viewer) {
+            stoThreadView.ViewData view = stoThreadView.getThreadView(thread.Id);
+            Assert.isTrue(view.replyContext.canReply);
+            Assert.isFalse(view.replyContext.wasStartedOnBehalfOfOwner);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void ownThreadFastPathRejectsInvalidViewerIdentity() {
+        User viewer = parent();
+        Thread__c thread = threadForView(PARENT_IDENT);
+        insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        Test.startTest();
+        System.runAs(viewer) {
+            User cachedViewer = stoPersonContext.currentUser();
+            cachedViewer.ContactId = null;
+            assertThreadEndpointsUnavailable(thread.Id);
         }
         Test.stopTest();
     }

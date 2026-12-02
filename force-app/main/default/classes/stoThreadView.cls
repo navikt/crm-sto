@@ -2,8 +2,16 @@ public with sharing class stoThreadView {
     @AuraEnabled
     public static ViewData getThreadView(String recordId) {
         Id threadId = validatedId(recordId);
-        Id accountId = authorize(threadId);
         User viewer = stoPersonContext.currentUser();
+        if (viewer.AccountId != null) {
+            ThreadReader reader = new ThreadReader();
+            Thread__c ownThread = reader.find(threadId, viewer.AccountId);
+            if (ownThread != null) {
+                authorizeAccount(viewer.AccountId);
+                return reader.toViewData(ownThread, viewer.AccountId);
+            }
+        }
+        Id accountId = authorize(threadId);
         Boolean represented = viewer.IsPortalEnabled && accountId != viewer.AccountId;
         return represented
             ? new RepresentedThreadReader().read(threadId, accountId)
@@ -40,8 +48,11 @@ public with sharing class stoThreadView {
     }
 
     private static Id authorize(Id threadId) {
+        return authorizeAccount(new RepresentedThreadReader().ownerAccountId(threadId));
+    }
+
+    private static Id authorizeAccount(Id ownerAccountId) {
         User viewer = stoPersonContext.currentUser();
-        Id ownerAccountId = new RepresentedThreadReader().ownerAccountId(threadId);
         if (!viewer.IsPortalEnabled && viewer.UserType != 'Guest') {
             return ownerAccountId;
         }
@@ -95,6 +106,14 @@ public with sharing class stoThreadView {
 
     private inherited sharing class ThreadReader {
         public ViewData read(Id threadId, Id accountId) {
+            Thread__c thread = find(threadId, accountId);
+            if (thread == null) {
+                throw unavailable();
+            }
+            return toViewData(thread, accountId);
+        }
+
+        public Thread__c find(Id threadId, Id accountId) {
             List<Thread__c> threads = [
                 SELECT
                     Id,
@@ -105,21 +124,36 @@ public with sharing class stoThreadView {
                     NKS_Inbox_Theme__c,
                     CRM_Is_Closed__c,
                     CRM_Related_Object__c,
-                    STO_Category__c
+                    STO_Category__c,
+                    CRM_Contact__c,
+                    CRM_Contact__r.Name,
+                    CRM_Account__c,
+                    CreatedBy.ContactId,
+                    (
+                        SELECT CRM_From_Contact__c, CRM_From_Contact__r.Name
+                        FROM Messages__r
+                        WHERE
+                            CRM_Type__c = 'Message'
+                            AND (CRM_External_Message__c = TRUE
+                            OR CRM_From_Contact__c != NULL)
+                        ORDER BY CRM_Sent_date__c ASC, CreatedDate ASC, Id ASC
+                        LIMIT 1
+                    )
                 FROM Thread__c
                 WHERE Id = :threadId AND CRM_Account__c = :accountId
                 WITH SYSTEM_MODE
             ];
-            if (threads.isEmpty()) {
-                throw unavailable();
-            }
+            return threads.isEmpty() ? null : threads[0];
+        }
+
+        public ViewData toViewData(Thread__c thread, Id accountId) {
+            Id threadId = thread.Id;
             ViewData result = new ViewData();
-            result.thread = threads[0];
-            Thread__c contextThread = new stoReplyContext.ThreadContexts().find(new Set<Id>{ threadId })[0];
-            if (contextThread.CRM_Account__c != accountId) {
+            result.thread = thread;
+            if (thread.CRM_Account__c != accountId) {
                 throw unavailable();
             }
-            result.replyContext = stoReplyContext.fromThread(contextThread);
+            result.replyContext = stoReplyContext.fromThread(thread);
             result.messageGroups = groupMessages(
                 [
                     SELECT
