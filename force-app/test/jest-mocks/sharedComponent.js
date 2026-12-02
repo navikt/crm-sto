@@ -4,6 +4,7 @@ import template from './sharedComponent.html';
 export default class SharedComponent extends LightningElement {
     @api options;
     @api value;
+    @api date;
     @api size;
     @api showModal;
     @api modalHeader;

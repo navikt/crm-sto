@@ -519,6 +519,193 @@ public with sharing class stoPersonContextTest {
         Assert.isNotNull(message.CRM_Read_Datetime__c);
     }
 
+    private static Conversation_Note__c noteForView(String ident) {
+        Conversation_Note__c note = new Conversation_Note__c(
+            CRM_Account__c = ident == null ? null : account(ident).Id,
+            CRM_Is_Read__c = false,
+            CRM_Created_By_Ident__c = 'A123456',
+            CRM_Conversation_Note__c = 'A conversation note for the owner',
+            CRM_Date_Time_Registered__c = System.now()
+        );
+        insert note;
+        return [
+            SELECT Id, CRM_API_Reference__c, CRM_Registered_Datetime_Formula__c
+            FROM Conversation_Note__c
+            WHERE Id = :note.Id
+        ];
+    }
+
+    private static void assertNoteUnavailable(Id noteId) {
+        try {
+            stoConversationNoteView.getNoteView(noteId);
+            Assert.fail('Denied note requests must not return data');
+        } catch (AuraHandledException expected) {
+            Assert.areEqual('Conversation note not found or unavailable.', expected.getMessage());
+        }
+    }
+
+    @IsTest
+    static void verifiedParentCanReadUnsharedNotesWithAccountScopedRelatedNotes() {
+        User viewer = parent();
+        Conversation_Note__c root = noteForView(FIRST_CHILD_IDENT);
+        Conversation_Note__c related = noteForView(FIRST_CHILD_IDENT);
+        Conversation_Note__c unrelated = noteForView(SECOND_CHILD_IDENT);
+        update new List<Conversation_Note__c>{
+            new Conversation_Note__c(Id = root.Id, CRM_Henvendelse_BehandlingskjedeId__c = root.CRM_API_Reference__c),
+            new Conversation_Note__c(
+                Id = related.Id,
+                CRM_Henvendelse_BehandlingskjedeId__c = root.CRM_API_Reference__c
+            ),
+            new Conversation_Note__c(
+                Id = unrelated.Id,
+                CRM_Henvendelse_BehandlingskjedeId__c = root.CRM_API_Reference__c
+            )
+        };
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Conversation_Note__c WHERE Id = :root.Id]);
+            stoConversationNoteView.ViewData view = stoConversationNoteView.getNoteView(root.Id);
+            Assert.isFalse(view.isOwnNote);
+            Assert.areEqual(root.Id, view.note.Id);
+            Assert.areEqual('A conversation note for the owner', view.note.CRM_Conversation_Note__c);
+            Assert.areEqual(root.CRM_Registered_Datetime_Formula__c, view.note.CRM_Registered_Datetime_Formula__c);
+            Assert.areEqual(1, view.relatedNotes.size());
+            Assert.areEqual(related.Id, view.relatedNotes[0].Id);
+            view = stoConversationNoteView.getNoteView(related.Id);
+            Assert.areEqual(1, view.relatedNotes.size());
+            Assert.areEqual(root.Id, view.relatedNotes[0].Id);
+            Assert.areEqual(2, mock.verification.calls);
+        }
+        Test.stopTest();
+        Conversation_Note__c saved = [
+            SELECT CRM_Is_Read__c, CRM_Read_Date__c
+            FROM Conversation_Note__c
+            WHERE Id = :root.Id
+        ];
+        Assert.isFalse(saved.CRM_Is_Read__c);
+        Assert.isNull(saved.CRM_Read_Date__c);
+    }
+
+    @IsTest
+    static void noteAccessIsReverifiedAfterRevocation() {
+        User viewer = parent();
+        Conversation_Note__c note = noteForView(FIRST_CHILD_IDENT);
+        insert new Conversation_Note__Share(ParentId = note.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(note.Id, stoConversationNoteView.getNoteView(note.Id).note.Id);
+            mock.verification.responseBody = '{"kanRepresentere":false}';
+            assertNoteUnavailable(note.Id);
+            Assert.areEqual(2, mock.verification.calls);
+        }
+        Test.stopTest();
+        Assert.isFalse([SELECT CRM_Is_Read__c FROM Conversation_Note__c WHERE Id = :note.Id].CRM_Is_Read__c);
+    }
+
+    @IsTest
+    static void noteEndpointsHideMissingAccountlessAndUnrelatedNotes() {
+        User viewer = parent();
+        Conversation_Note__c unrelated = noteForView(UNRETURNED_CHILD_IDENT);
+        Conversation_Note__c accountless = noteForView(null);
+        Conversation_Note__c missing = noteForView(SECOND_CHILD_IDENT);
+        delete missing;
+        Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
+        Test.startTest();
+        System.runAs(viewer) {
+            assertNoteUnavailable(unrelated.Id);
+            assertNoteUnavailable(accountless.Id);
+            assertNoteUnavailable(missing.Id);
+        }
+        Test.stopTest();
+        Assert.areEqual(
+            0,
+            [
+                SELECT COUNT()
+                FROM Conversation_Note__c
+                WHERE Id IN :new Set<Id>{ unrelated.Id, accountless.Id } AND CRM_Is_Read__c = TRUE
+            ]
+        );
+    }
+
+    @IsTest
+    static void noteEndpointsFailClosedWhenVerificationFails() {
+        User viewer = parent();
+        Conversation_Note__c note = noteForView(FIRST_CHILD_IDENT);
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        mock.verification.statusCode = 503;
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            assertNoteUnavailable(note.Id);
+        }
+        Test.stopTest();
+        Assert.isFalse([SELECT CRM_Is_Read__c FROM Conversation_Note__c WHERE Id = :note.Id].CRM_Is_Read__c);
+    }
+
+    @IsTest
+    static void ownNotesPreserveSharingWithoutParentalVerification() {
+        User viewer = parent();
+        Conversation_Note__c visible = noteForView(PARENT_IDENT);
+        Conversation_Note__c hidden = noteForView(PARENT_IDENT);
+        update new Conversation_Note__c(
+            Id = visible.Id,
+            CRM_Henvendelse_BehandlingskjedeId__c = visible.CRM_API_Reference__c
+        );
+        insert new Conversation_Note__Share(ParentId = visible.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        FamilyMock mock = new FamilyMock(new List<String>(), false);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Conversation_Note__c WHERE Id = :hidden.Id]);
+            stoPersonContext.currentUser();
+            Integer queriesBefore = Limits.getQueries();
+            stoConversationNoteView.ViewData view = stoConversationNoteView.getNoteView(visible.Id);
+            Assert.areEqual(
+                2,
+                Limits.getQueries() - queriesBefore,
+                'Own-note viewing must use only the note query and the related-notes query'
+            );
+            Assert.areEqual(visible.Id, view.note.Id);
+            Assert.isTrue(view.isOwnNote);
+            assertNoteUnavailable(hidden.Id);
+            Assert.areEqual(0, mock.listing.calls);
+            Assert.areEqual(0, mock.verification.calls);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void ownNoteFastPathRejectsInvalidViewerIdentity() {
+        User viewer = parent();
+        Conversation_Note__c note = noteForView(PARENT_IDENT);
+        insert new Conversation_Note__Share(ParentId = note.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        Test.startTest();
+        System.runAs(viewer) {
+            User cachedViewer = stoPersonContext.currentUser();
+            cachedViewer.ContactId = null;
+            assertNoteUnavailable(note.Id);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void noteEndpointsRejectInvalidIds() {
+        Test.startTest();
+        for (String invalidId : new List<String>{ null, '', 'not-an-id', UserInfo.getUserId() }) {
+            try {
+                stoConversationNoteView.getNoteView(invalidId);
+                Assert.fail('A conversation note ID is required');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual('A valid conversation note ID is required.', expected.getMessage());
+            }
+        }
+        Test.stopTest();
+    }
+
     private static void assertReturnedAccounts(List<stoPersonContext.PersonOption> options, Set<String> idents) {
         Map<Id, Account> expectedAccounts = new Map<Id, Account>(new FixtureAccounts().find(idents));
         Assert.areEqual(idents.size(), expectedAccounts.size(), 'All expected test accounts must be accessible');
