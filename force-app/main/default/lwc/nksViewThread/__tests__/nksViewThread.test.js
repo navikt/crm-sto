@@ -4,12 +4,10 @@ import NksViewThread from 'c/nksViewThread';
 import CommunityThreadViewer from 'c/communityThreadViewer';
 import { CurrentPageReference } from 'lightning/navigation';
 import getThreadView from '@salesforce/apex/stoThreadView.getThreadView';
-import createThreadMessage from '@salesforce/apex/CRM_MessageHelperExperience.createThreadMessage';
+import createThreadMessage from '@salesforce/apex/stoThreadView.createThreadMessage';
 import getCloseIntent from '@salesforce/apex/stoHelperClass.getCloseIntent';
 
-jest.mock('@salesforce/apex/CRM_MessageHelperExperience.createThreadMessage', () => ({ default: jest.fn() }), {
-    virtual: true
-});
+jest.mock('@salesforce/apex/stoThreadView.createThreadMessage', () => ({ default: jest.fn() }), { virtual: true });
 
 jest.mock('@salesforce/apex/stoThreadView.getThreadView', () => ({ default: jest.fn() }), { virtual: true });
 jest.mock('@salesforce/apex/stoThreadView.markAsRead', () => ({ default: jest.fn().mockResolvedValue() }), {
@@ -19,9 +17,6 @@ jest.mock('@salesforce/apex/stoHelperClass.getCloseIntent', () => ({ default: je
     virtual: true
 });
 jest.mock('@salesforce/apex/stoHelperClass.closeThread', () => ({ default: jest.fn() }), { virtual: true });
-jest.mock('@salesforce/apex/CRM_MessageHelperExperience.createThreadMessage', () => ({ default: jest.fn() }), {
-    virtual: true
-});
 jest.mock('@salesforce/community/basePath', () => ({ default: '/s' }), { virtual: true });
 jest.mock('c/navUrl', () => ({ resolveNavUrls: (url) => url }), { virtual: true });
 jest.mock(
@@ -122,7 +117,7 @@ describe('authorized thread viewing', () => {
             .dispatchEvent(new CustomEvent('textchanged', { detail: 'A reply' }));
         viewer.shadowRoot.querySelector('button[type="submit"]').click();
         await flushPromises();
-        expect(createThreadMessage).toHaveBeenCalledWith({ threadId: 'own-thread', messageText: 'A reply' });
+        expect(createThreadMessage).toHaveBeenCalledWith({ recordId: 'own-thread', messageText: 'A reply' });
         expect(getThreadView).toHaveBeenCalledTimes(2);
         expect(viewer.viewData).toEqual(updated);
         expect(viewer.shadowRoot.querySelector('c-ds-textarea')).toBeNull();

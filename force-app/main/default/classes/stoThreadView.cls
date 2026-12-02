@@ -31,6 +31,24 @@ public with sharing class stoThreadView {
         }
     }
 
+    @AuraEnabled
+    public static Boolean createThreadMessage(String recordId, String messageText) {
+        Id threadId = validatedId(recordId);
+        Id accountId = authorize(threadId);
+        User viewer = stoPersonContext.currentUser();
+        Message__c message = new Message__c(
+            CRM_Thread__c = threadId,
+            CRM_Message_Text__c = messageText,
+            CRM_From_Contact__c = viewer.ContactId,
+            CRM_Read__c = true,
+            CRM_Read_Datetime__c = System.now()
+        );
+        Boolean represented = viewer.IsPortalEnabled && accountId != viewer.AccountId;
+        return represented
+            ? new RepresentedThreadReader().reply(threadId, accountId, message)
+            : new ThreadReader().reply(threadId, accountId, message);
+    }
+
     private static Id validatedId(String recordId) {
         if (String.isBlank(recordId)) {
             throw stoHelperClass.handledError('A valid thread ID is required.');
@@ -101,6 +119,10 @@ public with sharing class stoThreadView {
 
         public void markAsRead(Id threadId, Id accountId) {
             new ThreadReader().markAsRead(threadId, accountId);
+        }
+
+        public Boolean reply(Id threadId, Id accountId, Message__c message) {
+            return new ThreadReader().reply(threadId, accountId, message);
         }
     }
 
@@ -178,6 +200,29 @@ public with sharing class stoThreadView {
                 ]
             );
             return result;
+        }
+
+        public Boolean reply(Id threadId, Id accountId, Message__c message) {
+            List<Thread__c> threads = [
+                SELECT CRM_isActive__c
+                FROM Thread__c
+                WHERE Id = :threadId AND CRM_Account__c = :accountId
+                WITH SYSTEM_MODE
+            ];
+            if (threads.isEmpty()) {
+                throw unavailable();
+            }
+            if (!threads[0].CRM_isActive__c) {
+                return false;
+            }
+            try {
+                // The Message__c trigger still only lets the person who started the conversation write.
+                insert as system message;
+                return true;
+            } catch (DmlException error) {
+                stoHelperClass.logError('Unable to create thread message: ' + error.getDmlType(0));
+                throw stoHelperClass.handledError(error.getDmlMessage(0));
+            }
         }
 
         public void markAsRead(Id threadId, Id accountId) {

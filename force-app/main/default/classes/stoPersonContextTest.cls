@@ -577,6 +577,53 @@ public with sharing class stoPersonContextTest {
         Assert.isNotNull(message.CRM_Read_Datetime__c);
     }
 
+    @IsTest
+    static void verifiedParentCanReplyToUnsharedChildThreadTheyStarted() {
+        User viewer = parent();
+        Thread__c thread = lookupThread(account(FIRST_CHILD_IDENT), 'Familie', 'STO', false);
+        insert as system new Message__c(
+            CRM_Thread__c = thread.Id,
+            CRM_Message_Text__c = 'Started by the parent',
+            CRM_From_Contact__c = viewer.ContactId,
+            CRM_Type__c = 'Message'
+        );
+        Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.isTrue(stoThreadView.createThreadMessage(thread.Id, 'Follow-up'));
+        }
+        Test.stopTest();
+        List<Message__c> messages = [
+            SELECT CRM_Message_Text__c, CRM_From_Contact__c, CRM_Read__c
+            FROM Message__c
+            WHERE CRM_Thread__c = :thread.Id
+            ORDER BY CreatedDate ASC, Id ASC
+        ];
+        Assert.areEqual(2, messages.size());
+        Message__c reply = messages[1];
+        Assert.areEqual('Follow-up', reply.CRM_Message_Text__c);
+        Assert.areEqual(viewer.ContactId, reply.CRM_From_Contact__c);
+        Assert.isTrue(reply.CRM_Read__c);
+    }
+
+    @IsTest
+    static void verifiedParentCannotReplyToChildThreadStartedByChild() {
+        User viewer = parent();
+        Thread__c thread = threadForView(FIRST_CHILD_IDENT);
+        Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
+        Test.startTest();
+        System.runAs(viewer) {
+            try {
+                stoThreadView.createThreadMessage(thread.Id, 'Not the original sender');
+                Assert.fail('Only the person who started the conversation may reply');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual(stoReplyContext.READ_ONLY_MESSAGE, expected.getMessage());
+            }
+        }
+        Test.stopTest();
+        Assert.areEqual(1, [SELECT COUNT() FROM Message__c WHERE CRM_Thread__c = :thread.Id]);
+    }
+
     private static Conversation_Note__c noteForView(String ident) {
         Conversation_Note__c note = new Conversation_Note__c(
             CRM_Account__c = ident == null ? null : account(ident).Id,

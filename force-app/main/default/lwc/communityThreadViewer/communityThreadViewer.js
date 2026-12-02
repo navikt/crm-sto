@@ -1,7 +1,7 @@
 import { LightningElement, api } from 'lwc';
 import getThreadView from '@salesforce/apex/stoThreadView.getThreadView';
 import markAsRead from '@salesforce/apex/stoThreadView.markAsRead';
-import createThreadMessage from '@salesforce/apex/CRM_MessageHelperExperience.createThreadMessage';
+import createThreadMessage from '@salesforce/apex/stoThreadView.createThreadMessage';
 import closeThread from '@salesforce/apex/stoHelperClass.closeThread';
 import getCloseIntent from '@salesforce/apex/stoHelperClass.getCloseIntent';
 import { resolveNavUrls } from 'c/navUrl';
@@ -129,7 +129,7 @@ export default class CommunityThreadViewer extends LightningElement {
         this.isSending = true;
         this.buttonDisabled = true;
         try {
-            const result = await createThreadMessage({ threadId: this.recordId, messageText: this.messageValue });
+            const result = await createThreadMessage({ recordId: this.recordId, messageText: this.messageValue });
             if (result) {
                 await this.handlesuccess();
                 this.buttonDisabled = false;
