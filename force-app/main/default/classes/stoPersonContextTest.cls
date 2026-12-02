@@ -312,8 +312,8 @@ public with sharing class stoPersonContextTest {
                 .get('NKS_Thread')
                 .getRecordTypeId()
         );
-        insert thread;
-        insert new Message__c(
+        insert as system thread;
+        insert as system new Message__c(
             CRM_Thread__c = thread.Id,
             CRM_From_Contact__c = owner?.PersonContactId,
             CRM_Message_Text__c = 'A message for the thread owner',
