@@ -1,26 +1,7 @@
-import { LightningElement, api, wire } from 'lwc';
-import markasread from '@salesforce/apex/stoInboxHelper.markAsRead';
-import { getRecord, getFieldValue } from 'lightning/uiRecordApi';
-import getRelatedConversations from '@salesforce/apex/relatedConversationNoteHelper.getRelatedConversations';
-
-import NAME_FIELD from '@salesforce/schema/Conversation_Note__c.Name';
-import NOTE_FIELD from '@salesforce/schema/Conversation_Note__c.CRM_Conversation_Note__c';
-import DATE_FIELD from '@salesforce/schema/Conversation_Note__c.CRM_Registered_Datetime_Formula__c';
-import BEHANDLINGSKJEDE_FIELD from '@salesforce/schema/Conversation_Note__c.CRM_Henvendelse_BehandlingskjedeId__c';
-import BEHANDLINGSID_FIELD from '@salesforce/schema/Conversation_Note__c.CRM_Henvendelse_BehandlingsId__c';
-import APIREFERENCE_FIELD from '@salesforce/schema/Conversation_Note__c.CRM_API_Reference__c';
-import THEMEGROUPNAME_FIELD from '@salesforce/schema/Conversation_Note__c.CRM_Theme_Group_Name__c';
+import { LightningElement, api } from 'lwc';
+import getNoteView from '@salesforce/apex/conversationNoteView.getNoteView';
+import markAsRead from '@salesforce/apex/inboxHelper.markAsRead';
 import { setDecoratorParams } from 'c/inboxAmplitude';
-
-const fields = [
-    NAME_FIELD,
-    NOTE_FIELD,
-    DATE_FIELD,
-    BEHANDLINGSKJEDE_FIELD,
-    BEHANDLINGSID_FIELD,
-    APIREFERENCE_FIELD,
-    THEMEGROUPNAME_FIELD
-]; //Extract the name of the thread record
 
 export default class CommunityConversationNote extends LightningElement {
     @api title;
@@ -30,42 +11,49 @@ export default class CommunityConversationNote extends LightningElement {
     date;
     relatedNotes;
     themeGroup;
+    loadError;
     _recordId;
+    latestRequestId = 0;
 
     @api
     get recordId() {
         return this._recordId;
     }
     set recordId(value) {
+        if (value === this._recordId) return;
         this._recordId = value;
-        if (value) {
-            markasread({ conversationNoteId: value });
-        }
+        this.loadNote();
     }
 
-    @wire(getRecord, { recordId: '$recordId', fields })
-    wiredRecord({ error, data }) {
-        if (data) {
-            this.name = getFieldValue(data, NAME_FIELD);
-            this.note = getFieldValue(data, NOTE_FIELD);
-            this.date = getFieldValue(data, DATE_FIELD);
-            this.themeGroup = getFieldValue(data, THEMEGROUPNAME_FIELD);
+    async loadNote() {
+        const requestId = ++this.latestRequestId;
+        const recordId = this.recordId;
+        this.name = undefined;
+        this.note = undefined;
+        this.date = undefined;
+        this.themeGroup = undefined;
+        this.relatedNotes = undefined;
+        this.loadError = undefined;
+        if (!recordId) return;
 
-            const behandlingskjede = getFieldValue(data, BEHANDLINGSKJEDE_FIELD);
-            const behandlingsId = getFieldValue(data, BEHANDLINGSID_FIELD);
-            const apiRef = getFieldValue(data, APIREFERENCE_FIELD);
+        try {
+            const data = await getNoteView({ recordId });
+            if (requestId !== this.latestRequestId) return;
+            this.name = data.note.Name;
+            this.note = data.note.CRM_Conversation_Note__c;
+            this.date = data.note.CRM_Registered_Datetime_Formula__c;
+            this.themeGroup = data.note.CRM_Theme_Group_Name__c;
+            this.relatedNotes = data.relatedNotes;
             setDecoratorParams('Samtalereferat', 'Samtalereferat', this.themeGroup);
-            getRelatedConversations({
-                behandlingskjede: behandlingskjede,
-                behandlingsId: behandlingsId,
-                apiRef: apiRef
-            })
-                .then((conv) => {
-                    this.relatedNotes = conv;
-                })
-                .catch((err) => console.log(err));
-        } else if (error) {
-            console.error('Error on getting Conversation Note: ', error);
+            if (data.isOwnNote === true) {
+                markAsRead({ conversationNoteId: recordId }).catch((error) => {
+                    console.error('Could not mark conversation note as read:', error);
+                });
+            }
+        } catch (error) {
+            if (requestId !== this.latestRequestId) return;
+            this.loadError = 'Vi kunne ikke hente samtalereferatet. Oppdater siden og prøv på nytt.';
+            console.error('Error getting conversation note:', error);
         }
     }
 

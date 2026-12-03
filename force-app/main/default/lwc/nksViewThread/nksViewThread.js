@@ -1,7 +1,7 @@
 import { LightningElement, wire, api } from 'lwc';
 import { CurrentPageReference } from 'lightning/navigation';
 import basepath from '@salesforce/community/basePath';
-import getThread from '@salesforce/apex/stoHelperClass.getThread';
+import getThreadView from '@salesforce/apex/stoThreadView.getThreadView';
 import { AnalyticsEvents, logButtonEvent, setDecoratorParams, getComponentName } from 'c/inboxAmplitude';
 
 const urlMap = {
@@ -21,6 +21,9 @@ export default class NksViewThread extends LightningElement {
     @api maxLength;
 
     _recordId;
+    latestThreadRequestId = 0;
+    viewData;
+    loadError;
     pageTheme;
     pageTitle;
     actualThreadType;
@@ -49,10 +52,19 @@ export default class NksViewThread extends LightningElement {
     }
 
     async fetchThreadData() {
+        // After navigation, ignore older requests so they cannot overwrite the latest thread or error.
+        const requestId = ++this.latestThreadRequestId;
+        this.viewData = undefined;
+        this.loadError = undefined;
         try {
-            const data = await getThread({ recordId: this._recordId });
-            this.processThreadData(data);
+            const data = await getThreadView({ recordId: this._recordId });
+            if (requestId !== this.latestThreadRequestId) return;
+            if (this.processThreadData(data.thread)) {
+                this.viewData = data;
+            }
         } catch (error) {
+            if (requestId !== this.latestThreadRequestId) return;
+            this.loadError = 'Vi kunne ikke hente samtalen. Oppdater siden og prøv på nytt.';
             console.error('Problem getting thread:', error);
         }
     }
@@ -65,6 +77,7 @@ export default class NksViewThread extends LightningElement {
 
         if (!allowedThreadTypes[this.threadType]?.includes(this.actualThreadType)) {
             this.redirect(this.actualThreadType);
+            return false;
         }
 
         // Remove "Helse-" or "Familie-" from the beginning of pageTheme for Pleiepenger case
@@ -83,6 +96,7 @@ export default class NksViewThread extends LightningElement {
                 document.title = this.documentTitle;
             }, '500');
         }
+        return true;
     }
 
     // Redirect for static user notifications links

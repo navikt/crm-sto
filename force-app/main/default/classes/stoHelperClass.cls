@@ -1,78 +1,55 @@
 public with sharing class stoHelperClass {
     private static final LoggerUtility LOGGER = new LoggerUtility('STO');
-    private static final List<String> ALLOWED_THREAD_TYPES = new List<String>{ 'STO', 'BTO' };
-    private static final Integer MAX_THREAD_COUNT_STO = 3;
-    private static final Integer MAX_THREAD_COUNT_BTO = 10;
-    private static final Map<String, List<String>> THREAD_TYPE_MAP = new Map<String, List<String>>{
-        'STO' => new List<String>{ 'STO', 'STB' },
-        'BTO' => new List<String>{ 'BTO' },
-        'ALL' => new List<String>{ 'STO', 'STB', 'BTO' }
-    };
-
-    private static Id cachedAccountId;
-    private static Id accountId {
-        get {
-            if (cachedAccountId == null) {
-                cachedAccountId = getAccountIdOfCurrentUser();
-            }
-            return cachedAccountId;
-        }
-    }
-
-    private static Id getAccountIdOfCurrentUser() {
-        return [SELECT AccountId FROM User WHERE Id = :UserInfo.getUserId()]?.AccountId;
-    }
 
     @AuraEnabled(cacheable=true)
-    public static Map<String, String> getCodeToNameMap() {
-        Map<String, String> codeToName = new Map<String, String>();
+    public static Map<String, Map<String, String>> getCodeToNameMaps() {
+        Map<String, Map<String, String>> codeSets = new Map<String, Map<String, String>>();
         for (Common_Code__c code : [
-            SELECT CRM_Code__c, Name
+            SELECT CRM_Code_Set__c, CRM_Code__c, Name
             FROM Common_Code__c
             WHERE CRM_Code_Set__c IN ('Tema', 'Oppgavetyper', 'Behandlingstema', 'Behandlingstype')
+            ORDER BY CRM_Code_Set__c, CRM_Code__c, Id
         ]) {
-            codeToName.put(code.CRM_Code__c, code.Name);
+            if (!codeSets.containsKey(code.CRM_Code_Set__c)) {
+                codeSets.put(code.CRM_Code_Set__c, new Map<String, String>());
+            }
+            Map<String, String> codes = codeSets.get(code.CRM_Code_Set__c);
+            if (codes.containsKey(code.CRM_Code__c) && codes.get(code.CRM_Code__c) != code.Name) {
+                throw handledError('Conflicting names in a code set.');
+            }
+            codes.put(code.CRM_Code__c, code.Name);
         }
-        return codeToName;
+        return codeSets;
     }
 
-    /**
-     * Get themes from custom metadata
-     * @Author Lars Petter Johnsen
-     */
+    // TODO: Remove after deploy, legacy method just used for backwards compatibility
+    @AuraEnabled(cacheable=true)
+    public static Map<String, String> getCodeToNameMap() {
+        Map<String, String> result = new Map<String, String>();
+        for (Map<String, String> codes : getCodeToNameMaps().values()) {
+            for (String code : codes.keySet()) {
+                if (result.containsKey(code) && result.get(code) != codes.get(code)) {
+                    throw handledError('Code is ambiguous across code sets. Use getCodeToNameMaps.');
+                }
+                result.put(code, codes.get(code));
+            }
+        }
+        return result;
+    }
+
     @AuraEnabled(cacheable=true)
     public static List<STO_Category__mdt> getThemes(String language) {
-        String lang;
-        if (language.equals('no')) {
-            lang = 'Norwegian';
-        } else if (language.equals('en-US')) {
-            lang = 'English';
-        }
+        return [SELECT Id, Label, STO_Category__c FROM STO_Category__mdt ORDER BY Label, DeveloperName];
+    }
 
-        return [SELECT Id, Label, STO_Category__c FROM STO_Category__mdt ORDER BY Id];
+    @AuraEnabled(cacheable=true)
+    public static Boolean allowsRepresentation(String threadType, String category, String inboxTheme) {
+        return STO_ThreadPolicy.allowsRepresentation(threadType, category, inboxTheme);
     }
 
     /**
-     * Method to create case, thread and message when a user submits a write to us case. Case is created through
-     * flow "On New STO Thread Create Task Or Case" on after-insert trigger.
-     * @author Lars Petter Johnsen
-     * @date 08.06.21
-     */
-    @AuraEnabled
-    public static Thread__c createThreadWithCase(
-        String theme,
-        String msgText,
-        Boolean medskriv,
-        String type,
-        String inboxTitle,
-        String inboxTheme
-    ) {
-        return createThreadWithCaseInternal(theme, msgText, medskriv, type, inboxTitle, inboxTheme, false);
-    }
-
-    /**
-     * New version with extra optional fields.
-     * Kept for compatibility with updated frontend while old cached Experience Site pages still call the legacy method.
+     * Old version kept for compatibility with the frontend.
+     * TODO: DELETE RIGHT AFTER DEPLOY
      */
     @AuraEnabled
     public static Thread__c createThreadWithCaseV2(
@@ -84,269 +61,100 @@ public with sharing class stoHelperClass {
         String inboxTheme,
         Boolean disabilityCampaign
     ) {
-        return createThreadWithCaseInternal(theme, msgText, medskriv, type, inboxTitle, inboxTheme, disabilityCampaign);
+        ThreadData info = new ThreadData();
+        info.theme = theme;
+        info.msgText = msgText;
+        info.medskriv = medskriv;
+        info.type = type;
+        info.inboxTitle = inboxTitle;
+        info.inboxTheme = inboxTheme;
+        info.disabilityCampaign = disabilityCampaign;
+        return createThread(info);
     }
 
-    private static Thread__c createThreadWithCaseInternal(
-        String theme,
-        String msgText,
-        Boolean medskriv,
-        String type,
-        String inboxTitle,
-        String inboxTheme,
-        Boolean disabilityCampaign
-    ) {
-        if (isMaxThreadCount(theme, type)) {
-            LOGGER.error('Max thread limit reached in the same category', null, CRM_ApplicationDomain.Domain.NKS);
-            LOGGER.publish();
-            throw new maxThreadLimitReachedException();
-        }
-
-        User personUser = [SELECT AccountId, ContactId FROM User WHERE Id = :UserInfo.getUserId()];
-        Thread__c thread = createThread(
-            null,
-            theme,
-            personUser,
-            medskriv,
-            type,
-            inboxTitle,
-            inboxTheme,
-            disabilityCampaign
-        );
-
-        createMessage(thread, msgText, personUser.ContactId);
-        return thread;
-    }
-
-    private static Thread__c createThread(
-        String relatedObjId,
-        String theme,
-        User personUser,
-        Boolean medskriv,
-        String type,
-        String inboxTitle,
-        String inboxTheme,
-        Boolean disabilityCampaign
-    ) {
-        return createThread(
-            relatedObjId,
-            theme,
-            personUser.AccountId,
-            personUser.ContactId,
-            medskriv,
-            type,
-            inboxTitle,
-            inboxTheme,
-            disabilityCampaign
-        );
-    }
-
-    /**
-     * Creates a thread to contain the STO conversation
-     * @author Lars Petter Johnsen
-     * @date 08.06.2021
-     */
-    @TestVisible
-    private static Thread__c createThread(
-        String relatedObjId,
-        String theme,
-        String accountId,
-        String contactId,
-        Boolean medskriv,
-        String type,
-        String inboxTitle,
-        String inboxTheme,
-        Boolean disabilityCampaign
-    ) {
-        Thread__c thread = new Thread__c();
-        thread.CRM_Related_Object__c = relatedObjId;
-        thread.CRM_Contact__c = contactId;
-        thread.CRM_Account__c = accountId;
-        thread.Name = type == 'BTO' ? 'Beskjed til oss' : 'Skriv til oss';
-        thread.CRM_Thread_Type__c = ALLOWED_THREAD_TYPES.contains(type) ? type : 'STO';
-        thread.STO_Category__c = theme;
-        thread.STO_Medskriv__c = medskriv;
-        thread.NKS_Inbox_Title__c = inboxTitle;
-        thread.NKS_Inbox_Theme__c = inboxTheme;
-
-        if (disabilityCampaign != null && disabilityCampaign) {
-            thread.NKS_Experience_Site_Source__c = 'Uforekampanje';
-        }
-
-        List<RecordType> recordType = [
-            SELECT Id
-            FROM RecordType
-            WHERE SObjectType = 'Thread__c' AND Name = 'NKS Thread'
-            LIMIT 1
-        ];
-        if (!recordType.isEmpty()) {
-            thread.recordTypeId = recordType[0].Id;
-        }
-
-        try {
-            insert thread;
-        } catch (DmlException e) {
-            LOGGER.exception(e, CRM_ApplicationDomain.Domain.NKS);
-            LOGGER.publish();
-            throw new threadOrMessageException();
-        }
-        return thread;
-    }
-
-    @TestVisible
-    private static void createMessage(Thread__c thread, String msgText, String contactId) {
-        Message__c msg = new Message__c();
-        msg.CRM_Message_Text__c = msgText;
-        msg.CRM_From_Contact__c = contactId;
-        msg.CRM_Thread__c = thread.Id;
-        msg.CRM_Read__c = true;
-        msg.CRM_Read_Datetime__c = DateTime.now();
-        try {
-            insert msg;
-        } catch (DmlException e) {
-            LOGGER.exception(e, CRM_ApplicationDomain.Domain.NKS);
-            LOGGER.publish();
-            throw new threadOrMessageException();
-        }
+    @AuraEnabled
+    public static Thread__c createThread(ThreadData info) {
+        return STO_ThreadService.createThread(info);
     }
 
     @AuraEnabled(cacheable=true)
     public static List<News> getNewsBasedOnTheme(String pageTitle, String pageTheme) {
         List<News> news = new List<News>();
-
-        for (CRM_FAQ__c rec : [
+        for (CRM_FAQ__c record : [
             SELECT Id, CRM_Content__c, CRM_Title__c
             FROM CRM_FAQ__c
             WHERE CRM_Theme__c = :pageTheme AND CRM_Shown__c = :pageTitle
-            ORDER BY CRM_Ordering__c ASC
+            ORDER BY CRM_Ordering__c ASC, Id
         ]) {
-            news.add(new News(rec.CRM_Title__c, rec.CRM_Content__c, rec.Id));
-        }
-
-        if (news.size() == 0 && Test.isRunningTest()) {
-            news.add(new News('header test', 'body test', '123'));
+            news.add(new News(record.CRM_Title__c, record.CRM_Content__c, record.Id));
         }
         return news;
     }
 
-    public class News {
-        @AuraEnabled
-        public String header,
-            body,
-            id;
-        public News(String header, String body, String id) {
-            this.header = header;
-            this.body = body;
-            this.id = id;
-        }
+    @AuraEnabled(cacheable=true)
+    public static List<inboxHelper.thread> getOpenThreads(String category, String threadType) {
+        return inboxHelper.getOpenThreadsForAccount(
+            category,
+            threadType,
+            stoPersonContext.getCurrentUserAccountIdentity().accountId
+        );
     }
 
-    @AuraEnabled(cacheable=true)
-    public static List<stoInboxHelper.thread> getOpenThreads(String category, String threadType) {
-        List<String> ALLOWED_THREAD_TYPES;
-        if (THREAD_TYPE_MAP.containsKey(threadType)) {
-            ALLOWED_THREAD_TYPES = THREAD_TYPE_MAP.get(threadType);
-        } else {
-            ALLOWED_THREAD_TYPES = THREAD_TYPE_MAP.get('ALL');
-        }
+    @AuraEnabled
+    public static List<inboxHelper.thread> getAccessibleOpenThreadsForPerson(
+        String category,
+        String threadType,
+        Id representedAccountId
+    ) {
+        return inboxHelper.getAccessibleOpenThreadsForPerson(category, threadType, representedAccountId);
+    }
 
-        List<Thread__c> openThreads = [
-            SELECT
-                Id,
-                LastModifiedDate,
-                CRM_Number_of_unread_Messages__c,
-                CRM_Latest_Message_Datetime__c,
-                CRM_Closed_Date__c,
-                STO_ExternalName__c,
-                CRM_Is_Closed__c,
-                CRM_Thread_Type__c,
-                CRM_Related_Object__c,
-                Name,
-                NKS_Inbox_Title__c,
-                NKS_Inbox_Theme__c,
-                (
-                    SELECT Id, CRM_Message_Text__c, CRM_External_Message__c
-                    FROM Messages__r
-                    WHERE CRM_Type__c = 'Message' OR CRM_Type__c = 'Info'
-                    ORDER BY CRM_Sent_Datetime_Formula__c DESC
-                    LIMIT 1
-                )
-            FROM Thread__c
-            WHERE
-                CRM_Is_Closed__C = FALSE
-                AND CRM_Thread_Type__c IN :ALLOWED_THREAD_TYPES
-                AND STO_Category__c = :category
-                AND CRM_Account__c = :accountId
-            ORDER BY CRM_Latest_Message_Datetime__c DESC
-        ];
-        if (openThreads.size() > 0) {
-            List<stoInboxHelper.thread> threadList = new List<stoInboxHelper.thread>();
-            for (Thread__c t : openThreads) {
-                threadList.add(stoInboxHelper.formatThread(t));
-            }
-            return threadList;
-        }
-        return null;
+    public static List<String> threadTypesFor(String threadType) {
+        return STO_ThreadPolicy.getThreadTypes(threadType);
+    }
+
+    @AuraEnabled
+    public static List<inboxHelper.thread> getOpenThreadsForPerson(
+        String category,
+        String threadType,
+        String representedPersonIdentifier
+    ) {
+        return inboxHelper.getOpenThreadsForPerson(category, threadType, representedPersonIdentifier);
     }
 
     @AuraEnabled
     public static void closeThread(Id id) {
+        if (id == null || id.getSObjectType() != Thread__c.SObjectType) {
+            throw handledError('A valid thread ID is required.');
+        }
+        List<Thread__c> threads = [SELECT Id FROM Thread__c WHERE Id = :id LIMIT 1];
+        if (threads.isEmpty()) {
+            throw handledError('Thread not found or unavailable.');
+        }
+        threads[0].CRM_isActive__c = false;
         try {
-            if (id == null) {
-                return;
-            }
-            Thread__c thread = new Thread__c(Id = id);
-            thread.CRM_isActive__c = false;
-            update thread;
+            update threads;
         } catch (DmlException e) {
-            LOGGER.exception(e, CRM_ApplicationDomain.Domain.NKS);
-            LOGGER.publish();
+            logError('Thread closure failed: ' + e.getDmlType(0));
+            throw handledError('Unable to close the thread.');
         }
-    }
-
-    private static Boolean isMaxThreadCount(String theme, String threadType) {
-        List<String> ALLOWED_THREAD_TYPES;
-        if (THREAD_TYPE_MAP.containsKey(threadType)) {
-            ALLOWED_THREAD_TYPES = THREAD_TYPE_MAP.get(threadType);
-        } else {
-            ALLOWED_THREAD_TYPES = THREAD_TYPE_MAP.get('ALL');
-        }
-
-        List<Thread__c> openThreads = [
-            SELECT
-                Id,
-                (
-                    SELECT Id
-                    FROM Messages__r
-                    WHERE CRM_Type__c = 'Message' OR CRM_Type__c = 'Info'
-                    LIMIT 1
-                )
-            FROM Thread__c
-            WHERE
-                CRM_Is_Closed__C = FALSE
-                AND STO_Category__c = :theme
-                AND CRM_Thread_Type__c IN :ALLOWED_THREAD_TYPES
-                AND CRM_Account__c = :accountId
-        ];
-
-        List<Thread__c> threadList = new List<Thread__c>();
-        for (Thread__c t : openThreads) {
-            if (t.Messages__r != null && t.Messages__r.size() > 0) {
-                threadList.add(t);
-            }
-        }
-        return threadList.size() >= (threadType == 'BTO' ? MAX_THREAD_COUNT_BTO : MAX_THREAD_COUNT_STO);
-    }
-
-    public class threadOrMessageException extends Exception {
-    }
-
-    public class maxThreadLimitReachedException extends Exception {
     }
 
     @AuraEnabled(cacheable=true)
     public static Thread__c getThread(String recordId) {
-        return [
+        if (String.isBlank(recordId)) {
+            throw handledError('A valid thread ID is required.');
+        }
+        Id threadId;
+        try {
+            threadId = Id.valueOf(recordId);
+        } catch (StringException e) {
+            throw handledError('A valid thread ID is required.');
+        }
+        if (threadId == null || threadId.getSObjectType() != Thread__c.SObjectType) {
+            throw handledError('A valid thread ID is required.');
+        }
+        List<Thread__c> threads = [
             SELECT
                 Id,
                 CRM_Thread_Type__c,
@@ -357,39 +165,100 @@ public with sharing class stoHelperClass {
                 CRM_Related_Object__c,
                 STO_Category__c
             FROM Thread__c
-            WHERE Id = :recordId
+            WHERE Id = :threadId
             LIMIT 1
         ];
+        if (threads.isEmpty()) {
+            throw handledError('Thread not found or unavailable.');
+        }
+        return threads[0];
     }
 
     @AuraEnabled
     public static void putCloseIntent(Integer count) {
+        if (count == null || count < 0) {
+            throw handledError('A non-negative thread count is required.');
+        }
+        Boolean closeIntent =
+            count >= STO_ThreadPolicy.MAX_THREAD_COUNT_STO &&
+            STO_ThreadPolicy.hasCategoryAtLimit(stoPersonContext.getCurrentUserAccountIdentity().accountId);
         try {
-            User u = [SELECT Id, NKS_Close_Intent__c FROM User WHERE Id = :UserInfo.getUserId() LIMIT 1];
-
-            if (count >= 3) {
-                u.NKS_Close_Intent__c = true;
-            } else {
-                u.NKS_Close_Intent__c = false;
-            }
-            update u;
-        } catch (Exception e) {
-            throw new AuraHandledException('Failed to put close intent: ' + e.getMessage());
+            update new User(Id = UserInfo.getUserId(), NKS_Close_Intent__c = closeIntent);
+        } catch (DmlException e) {
+            logError('Updating close intent failed: ' + e.getDmlType(0));
+            throw handledError('Unable to update close intent.');
         }
     }
 
     @AuraEnabled
     public static Boolean getCloseIntent(String category) {
-        User u = [SELECT NKS_Close_Intent__c FROM User WHERE Id = :UserInfo.getUserId()];
-        return u.NKS_Close_Intent__c && canUserCloseThread(category);
+        String validCategory = STO_ThreadPolicy.validateCategory(category);
+        User currentUser = [SELECT NKS_Close_Intent__c FROM User WHERE Id = :UserInfo.getUserId()];
+        return currentUser.NKS_Close_Intent__c &&
+            STO_ThreadPolicy.countOpenThreads(
+                stoPersonContext.getCurrentUserAccountIdentity().accountId,
+                validCategory,
+                'STO'
+            ) >= STO_ThreadPolicy.MAX_THREAD_COUNT_STO;
     }
 
-    private static Boolean canUserCloseThread(String category) {
-        Integer count = [
-            SELECT COUNT()
-            FROM Thread__c
-            WHERE CRM_Is_Closed__c = FALSE AND STO_Category__c = :category AND CRM_Type__c = 'STO'
-        ];
-        return count >= 3;
+    public static AuraHandledException handledError(String message) {
+        AuraHandledException error = new AuraHandledException(message);
+        error.setMessage(message);
+        return error;
+    }
+
+    public static void logError(String message) {
+        LOGGER.error(message, null, CRM_ApplicationDomain.Domain.NKS);
+        LOGGER.publish();
+    }
+
+    public class News {
+        @AuraEnabled
+        public String header { get; set; }
+        @AuraEnabled
+        public String body { get; set; }
+        @AuraEnabled
+        public String id { get; set; }
+
+        public News(String header, String body, String id) {
+            this.header = header;
+            this.body = body;
+            this.id = id;
+        }
+    }
+
+    public class ThreadData {
+        @AuraEnabled
+        public String theme { get; set; }
+        @AuraEnabled
+        public String msgText { get; set; }
+        @AuraEnabled
+        public String type { get; set; }
+        @AuraEnabled
+        public String inboxTitle { get; set; }
+        @AuraEnabled
+        public String inboxTheme { get; set; }
+        @AuraEnabled
+        public Boolean medskriv { get; set; }
+        @AuraEnabled
+        public Boolean disabilityCampaign { get; set; }
+        @AuraEnabled
+        public String representedPersonIdentifier { get; set; }
+    }
+
+    public class ThreadOrMessageException extends Exception {
+    }
+    public class MaxThreadLimitReachedException extends Exception {
+    }
+    public class NoParentalResponsibilityException extends Exception {
+    }
+    public class ChildAccountNotFoundException extends Exception {
+    }
+    public class NoAccountFoundException extends Exception {
+    }
+    public class InvalidThreadDataException extends Exception {
+    }
+    public class RepresentationVerificationException extends Exception {
     }
 }

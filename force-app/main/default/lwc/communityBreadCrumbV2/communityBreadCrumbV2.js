@@ -30,6 +30,7 @@ export default class CommunityBreadCrumbV2 extends LightningElement {
     leafnode;
     breadcrumbs = [];
     name;
+    inboxPersonValue;
 
     renderedCallback() {
         Promise.all([loadStyle(this, index), loadStyle(this, navStyling)]).catch((error) =>
@@ -43,6 +44,7 @@ export default class CommunityBreadCrumbV2 extends LightningElement {
 
         const { attributes, state } = currentPageReference;
         this.name = attributes?.name || '';
+        this.inboxPersonValue = state?.c__inboxPerson;
 
         const { samtale, category } = state || {};
 
