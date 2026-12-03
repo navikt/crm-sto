@@ -6,7 +6,7 @@ These fixtures support manual testing of personal inboxes, messages written on b
 
 **Prerequisite:** Integrate the real backend support before deploying the whole project. Test setup supplies synthetic records and logins, not missing responsibility checks, conversation access, sender authorization or production routing.
 
-Outside the explicit scratch fixture mode described below, child selection uses the real `barn()` lookup. The service returns child identities, which are matched to accessible Person Accounts; displayed ages use the stored `Person__c.INT_DateOfBirth__c` birth dates, accounting for whether this year's birthday has occurred. Production authorization never uses the fixture relationships.
+Child selection uses `NKS_ForeldreansvarController.getBarn` in every environment. The service returns child identities, which are matched to eligible Person Accounts without requiring existing Account/Person shares; displayed ages use the stored `Person__c.INT_DateOfBirth__c` birth dates, accounting for whether this year's birthday has occurred. Authorization never uses the fixture relationships.
 
 Import `data\plan.json` followed by `sto\plan.json`. The family scenario contains three parents and two children:
 
@@ -18,7 +18,7 @@ Import `data\plan.json` followed by `sto\plan.json`. The family scenario contain
 | Beate Normann | 12345678904 | Self only; born 2018-10-18 |
 | Ola Normann | 12345678905 | Self only; born 2014-10-18 |
 
-Check that Far/Mor can select both children, Medmor can select only Beate, and each child can use their own inbox without representation. When a child opens a conversation started by a parent, check that they see the same sender-on-behalf-of-child banner and open-conversation read-only notice as another parent. A child who started their own conversation keeps the ordinary reply view without a representation banner. Check original-sender-only replies/closure once those backend endpoints are implemented; the scratch adapter only supplies inbox loading and family lookup/verification, not thread actions. Read status temporarily uses the existing shared `CRM_MessageHelperExperience.markAsRead` action when a conversation opens, so one reader can clear another reader's unread status. Per-reader tracking is deferred to a separate PR. Outside opted-in scratch testing, actual responsibility results, not the fixture family map, must control access.
+Check that Far/Mor can select both children, Medmor can select only Beate, and each child can use their own inbox without representation. When a child opens a conversation started by a parent, check that they see the same sender-on-behalf-of-child banner and open-conversation read-only notice as another parent. A child who started their own conversation keeps the ordinary reply view without a representation banner. Check original-sender-only replies/closure using the ordinary backend, with fixture record sharing where conversation opening still requires it. Read status temporarily uses the existing shared `CRM_MessageHelperExperience.markAsRead` action when a conversation opens, so one reader can clear another reader's unread status. Per-reader tracking is deferred to a separate PR. Actual responsibility results, not the fixture family map, must control access.
 
 Under both Helse and Familie, check that the pleiepenger-for-sykt-barn question is available when writing for yourself but absent when writing on behalf of a child. The child's message stays in the selected Helse/Familie topic, without a hidden or previously selected pleiepenger answer.
 
@@ -30,7 +30,7 @@ The child-selection Apex tests use isolated synthetic Person Accounts and a comm
 
 The fixture uses `STO Test Community Login Profile` from `force-app\test\profiles`, assigns `STO_Experience`, and adds a test-only permission set for Account/Person field reads and the fields needed to create a thread. The minimal custom profile declares only the Customer Community Plus Login license; test permissions are assigned separately. It is explicitly included by `.gitignore` and `.forceignore` and lives outside `scratch-org`, which the shared CI workflow deletes before deploying source. Deploy this profile together with the tests; the manual-testing scratch profiles are not test dependencies.
 
-The test permission set grants Contact read access before Account read access to satisfy the Person Account permission dependency in fresh scratch orgs. It grants no View All access; explicit record shares remain necessary, and the protected-child test restores a revoked Person Read share only after removing protection. The negative business-account fixture selects a record type available to its owner, not merely an active one. User-level API settings supply required status fields while keeping `Use_Mock__c = false`, so `HttpCalloutMock` exercises the real service request path. Inbox retrieval tests insert viewer-owned thread/message fixtures directly rather than invoking unrelated parental verification.
+The test permission set grants Contact read access before Account read access to satisfy the Person Account permission dependency in fresh scratch orgs. It grants no View All access; self-inbox access follows record sharing while verified child inboxes do not require shares. The protected-child test restores a revoked Person Read share only after removing protection. The negative business-account fixture selects a record type available to its owner, not merely an active one. User-level API settings supply required status fields while keeping `Use_Mock__c = false`, so `HttpCalloutMock` exercises the real service request path. Production inbox tests cover empty self/child inboxes, a self thread before/after a Read share, and rejected child accounts without scratch-only classes or opt-in.
 
 Run `npm run scratchSetup` against the intended scratch org after deployment/import. The family has separate community logins; Doktor uses the single member-based Plus license and the other four use login-based Plus licenses. No password is stored in source.
 
@@ -38,11 +38,11 @@ User/permission setup and Account/Person sharing run in separate transactions to
 
 Activate/publish the Experience site as described in the root README, then use **Log in to Experience as User** from the selected test Person Account. For internal handling, use **Skriv til oss > Hent ny melding** to retrieve the named STO/Familie and BTO/Helse samples.
 
-### Scratch-only inbox adapter
+### Scratch data access and inbox testing
 
-Deploy `stoScratchSupport` and the updated `stoInboxHelper` together with the classes, custom permission and `STO_Scratch_Fixtures` permission set under `force-app\scratch-org`. The setup command assigns that permission set to the five synthetic community users. It enables the inbox adapter only on `.scratch.my.salesforce.com`; other orgs retain the existing backend behaviour. It does not enable general integration mocks or turn a failed live call into a mock success.
+Deploy the ordinary inbox backend and `force-app\scratch-org\permissionsets\STO_Scratch_Data_Access.permissionset-meta.xml`. The setup command assigns `STO_Experience` and this read-only schema permission set to the five synthetic community users. The additional schema access is retained for the minimal scratch community profiles; it grants no record access, enables no alternate backend, and does not change production permissions.
 
-The adapter reads the imported inbox records with sharing, bounded pagination and the existing shared unread state. Only the five synthetic actors are accepted. Child listing and representation verification use `NKS_ForeldreansvarController` in every org; the roster no longer supplies family-service responses. Manual child scenarios therefore require the integration service or its explicitly configured integration mocks. Represented inboxes must also pass the existing child eligibility and visible Account checks. `stoInboxHelper.getAccessibleInbox` no longer routes through this adapter. Its tests cover opt-in, Account authorization, record sharing and pagination; STO tests cover controller results, local eligibility and submission behavior rather than controller parsing/status rules.
+`inboxHelper.getAccessibleInbox` returns the complete `recent` and `older` lists in every environment, without a scratch adapter or pagination. Self inboxes follow record sharing; verified child inboxes are read without record sharing after local eligibility and fresh `kanRepresentere` verification. Child listing and representation verification use `NKS_ForeldreansvarController`, so manual child scenarios require the integration service or its explicitly configured integration mocks.
 
 For an already populated scratch org, after deploying the changes, run the following from the repository root (replace the target alias as needed):
 
@@ -54,7 +54,7 @@ sf apex run --file post-scratch\scratchInboxSharing.cls --target-org stoscratcho
 
 The last script grants Read access to existing threads/notes associated with the five fixture accounts, for their own users and the fixture parents. Run it again after generating additional test conversations. It preserves existing shares and does not create messages or duplicate the generic sample conversation. The complete `npm run scratchSetup` runs it after generating all samples.
 
-The mock implementation lives in `scratch-org`, which production CI excludes. The main classes discover it dynamically only after checking both the scratch hostname and the explicit custom permission. Without that permission, the real child integration and unfinished production inbox endpoints are unchanged.
+For an existing org, deploy the renamed data-access permission set and rerun user setup before removing the old adapter metadata and permission set through the normal approved metadata-cleanup process. Removing files from source does not delete already-deployed metadata. Do not remove the synthetic family resource or sharing scripts; they still support fixture setup and conversation opening.
 
 ### Why the dummy-data files exist
 
@@ -119,10 +119,7 @@ The following paths are relative to `force-app\scratch-org`. Older generated log
 | `layouts\PersonAccount-Person Account Layout.layout-meta.xml` | Standard scratch person-account details/actions for inspecting imported people before logging in as them. |
 | `objects\Account\listViews\All_person_accounts.listView-meta.xml` | A list of person-linked accounts, helping testers find the synthetic family. |
 | `permissionsets\Scratch_Permissions.permissionset-meta.xml` | Existing internal-test rights for the STO console, sample cases and FAQ records, separate from citizen/parent access. |
-| `permissionsets\STO_Scratch_Fixtures.permissionset-meta.xml` | Explicit opt-in and read-only schema access for scratch inbox testing; no View All or Modify All access. |
-| `customPermissions\STO_Scratch_Fixtures.customPermission-meta.xml` | Enables the adapter only when the runtime scratch-hostname check also passes. |
-| `classes\stoScratchFixtures.cls` | Bounded scratch inbox queries over shared Salesforce records. |
-| `classes\stoScratchFixturesTest.cls` | Exercises explicit opt-in, Account authorization, shared message access and pagination. |
+| `permissionsets\STO_Scratch_Data_Access.permissionset-meta.xml` | Read-only schema access for the minimal scratch community profiles; no backend opt-in, record access, View All or Modify All access. |
 | `settings\BusinessHours.settings-meta.xml` | The default and STO calendars required to exercise the existing case/service timing setup in the scratch environment. |
 
 `unpackaged\queues\*.queue-meta.xml` defines the existing topic-specific STO/BTO queues and protected/closed-case variants. `unpackaged\assignmentRules\Case.assignmentRules-meta.xml` assigns cases to those queues by origin/topic. They are deployed for the routing scenario, not replaced by custom fixture routing.

@@ -119,6 +119,5 @@ for (String childIdent : personIdents) {
 }
 insert personShares;
 
-// ToDo(backend): getAccessibleOpenThreadsForPerson still reads with sharing, so a child's open threads need shares.
 // ToDo(backend): Handle new/closed conversations, subject/sender access and revocation through real backend functions, not fixture maps.
 System.debug(LoggingLevel.INFO, 'Family fixture Account/Person shares added: ' + familyShares.size() + '/' + personShares.size());

@@ -14,7 +14,7 @@ Innboksen samler siste og tidligere meldinger og lar brukeren filtrere på tema.
 
 Der personvalget er tilgjengelig, kan brukeren velge **Deg** eller et barn vedkommende har foreldreansvar for. Et nytt besøk starter på Deg; tilbakeknappen beholder personen man kom fra. Barn som har fylt 18 år eller har beskyttede opplysninger skal ikke være tilgjengelige for representasjon.
 
-Personvalget bruker det eksisterende `barn()`-kallet til foreldreansvarstjenesten. Returnerte personidenter kobles til tilgjengelige personkontoer. Alder beregnes fra personens lagrede fødselsdato som hele år, med ett år trukket fra dersom årets fødselsdag ikke har vært ennå.
+Personvalget bruker `NKS_ForeldreansvarController.getBarn` med innlogget forelders personident. Returnerte personidenter kobles til personkontoer i systemkontekst, uten krav om at forelderen allerede har Account- eller Person-deling. Bare entydige personkontoer med kontakt, gyldig fødselsdato under 18 år og ugraderte opplysninger kan velges. Duplikate personkontoer og ugyldige datoer gir en tydelig feil. Alder beregnes fra personens lagrede fødselsdato som hele år, med ett år trukket fra dersom årets fødselsdag ikke har vært ennå.
 
 Informasjon om representasjon vises før brukeren går videre til meldingsskjemaet. Når en forelder skriver for et barn, gjelder samtalen barnet, mens forelderen fortsatt er den originale innsenderen. Andre med foreldreansvar og barnet kan lese, men bare den som startet samtalen kan svare eller avslutte den.
 
@@ -32,21 +32,25 @@ DTO-typen er flyttet til `stoReplyContext`; Apex-kallere i repoet er oppdatert. 
 
 Opprinnelig innsender bestemmes av første innbyggermelding, sortert på sendt tidspunkt, opprettet tidspunkt og ID. Uten en slik melding brukes oppretterens kontakt, alternativt samtalens kontakt for eldre internt opprettede samtaler. En eksisterende opprinnelig melding uten avsender gir ikke automatisk svarrett til personen samtalen gjelder. Hendelsesmeldinger og oppdatering av lesestatus endres ikke.
 
-Skriveskjemaet bruker `stoInboxHelper.getAccessibleOpenThreadsForPerson` til oppslag og formatering av åpne samtaler, filtrert på `category`, `threadType` og valgt person. Den eldre inngangen i `stoHelperClass` beholdes som delegat. `stoPersonContext.resolveAccountId` autoriserer egen personkonto eller et barn fra `getRepresentableChildren`. Oppslaget respekterer eksisterende Salesforce-deling og oppretter ingen nye delinger. Resultatet inneholder eksisterende uleststatus og avsenderetiketter. Ingen treff gir en tom liste, mens autorisasjons- og tjenestefeil fortsatt vises og blokkerer innsending.
+Skriveskjemaet bruker `inboxHelper.getAccessibleOpenThreadsForPerson` til oppslag og formatering av åpne samtaler, filtrert på `category`, `threadType` og valgt person. Den eldre inngangen i `stoHelperClass` beholdes som delegat. `stoPersonContext.resolveAccountId` autoriserer egen personkonto eller et barn fra `getRepresentableChildren`, og barnet verifiseres på nytt med `kanRepresentere` før oppslaget. Oppslag for Deg respekterer eksisterende Salesforce-deling; verifiserte barneoppslag henter samtaler, siste melding og avsenderetiketter i systemkontekst. Oppslaget er ikke klientcachet og oppretter ingen nye delinger. Ingen treff gir en tom liste, mens autorisasjons- og tjenestefeil fortsatt vises og blokkerer innsending.
+
+Representasjonstemaene eies av `STO_ThreadPolicy`; skjemaet henter samme policy via `stoHelperClass.allowsRepresentation`, og opprettelsen håndhever den før verifisering og lagring. STO tillater Helse, Familie, Hjelpemidler, Pensjon og Ufør med tilhørende skjematemaer, inkludert Andre hjelpemidler. BTO tillater Grunnstønad eller hjelpestønad, Yrkesskade, Støtte til gjenlevende og Uføretrygd i sine respektive kategorier. Barnepensjon er ikke lagt til. Et ugyldig eller tilbakekalt barnevalg blir ikke automatisk gjort om til Deg.
+
+De fokuserte skjematestene kjøres med `npm run test:unit -- --skipApiVersionCheck -- --runInBand --runTestsByPath force-app\main\default\lwc\stoRegisterThread\__tests__\stoRegisterThread.test.js`. Den eksisterende Jest-versjonen forventer API 58, mens prosjektet bruker API 67; flagget omgår bare denne versjonssjekken. Apex og LWC må også kompileres og Apex-testene kjøres i et godkjent ikke-produksjonsmiljø. Jest-mockene bruker det allerede konfigurerte oppslaget for delte komponenter; bare testfiler unntas fra Locker-regelen som hindrer inspeksjon av `shadowRoot`.
 
 Skjemaet har ingen ekstern personoverstyring. Valgt og bekreftet person styrer både samtaleoppslag, representasjonsbanner og personidenten ved innsending. Valg av Deg eller nullstilling av personvalget beholder ingen tidligere barneident.
 
-Alle beholdte innganger for åpne samtaler bruker samme spørring, formatering og avsenderetiketter i `stoInboxHelper`. Også den eldre `getOpenThreads` returnerer nå en tom liste, ikke `null`; samtaler uten visbare meldinger utelates. Kategori og samtaletype valideres i innboksinngangen som skjemaet faktisk kaller. Like tidsstempler sorteres videre på ID, både for samtaler og siste melding.
+Alle beholdte innganger for åpne samtaler bruker samme spørring, formatering og avsenderetiketter i `inboxHelper`. Også den eldre `getOpenThreads` returnerer nå en tom liste, ikke `null`; samtaler uten visbare meldinger utelates. Kategori og samtaletype valideres i innboksinngangen som skjemaet faktisk kaller. Like tidsstempler sorteres videre på ID, både for samtaler og siste melding.
 
-`stoPersonContext` er felles grense for aktøridentitet og verifisering ved opprettelse og identbasert oppslag. Den låste versjonen av `crm-community-base` er fortsatt `0.147.0.3`; `NKS_ForeldreansvarService.verifiser` returnerer `HttpResponse`. HTTP 200 krever et boolsk `kanRepresentere`; `false`, 204 og 404 gir avslag. Ugyldige svar og avhengighetsfeil gir en brukertrygg feil med `LoggId` som også finnes i lokal diagnostikk uten personidenter eller meldingsinnhold. Scratch-valg og innsending bruker samme scratch-adapter, med de eksisterende aktiverings- og autorisasjonskontrollene.
+`stoPersonContext` er felles grense for aktøridentitet og verifisering ved opprettelse og personbasert oppslag. Den låste versjonen av `crm-community-base` er fortsatt `0.147.0.3`; `NKS_ForeldreansvarService.verifiser` returnerer `HttpResponse`. HTTP 200 krever et boolsk `kanRepresentere`; `false`, 204 og 404 gir avslag. Ugyldige svar og avhengighetsfeil gir en brukertrygg feil med `LoggId` som også finnes i lokal diagnostikk uten personidenter eller meldingsinnhold. Personvalg og innsending bruker `NKS_ForeldreansvarController` i alle miljøer, også scratch.
 
-Aktøren må være aktiv og ha en personkonto med samsvarende kontakt. Etter godkjent verifisering må identen peke på nøyaktig én personkonto med kontakt; lokal fødselsdato og gradering kontrolleres i tillegg til tjenestens kontroll. Opprettelse og kvotetelling bruker den representerte personen, ikke originale innsender, som kvotegrunnlag: per personkonto, kategori og samtaletype, med STB inkludert i STO-kvoten. Kvotetellingen er privilegert og uavhengig av hvilke samtalekort innsenderen kan lese; listeoppslag respekterer Salesforce-deling. Verifisering skjer før kontolås og DML.
+Aktøren må være aktiv og ha en personkonto med samsvarende kontakt. Etter godkjent verifisering må identen peke på nøyaktig én personkonto med kontakt; lokal fødselsdato og gradering kontrolleres i tillegg til tjenestens kontroll. Opprettelse og kvotetelling bruker den representerte personen, ikke originale innsender, som kvotegrunnlag: per personkonto, kategori og samtaletype, med STB inkludert i STO-kvoten. Kvotetellingen er privilegert og uavhengig av hvilke samtalekort innsenderen kan lese. Verifisering skjer før kontolås og DML. Åpning av samtaler og tilbakekalling av eksisterende samtaledeling er fortsatt separate backend-oppgaver; systemoppslagene gir ikke generell recordtilgang.
 
-`stoInboxHelper.getAccessibleInbox` tar imot `representedAccountId` og returnerer hele innboksen som `recent` og `older`, slik som i `main`. Kontoen kontrolleres først med `stoPersonContext.resolveAccountId`: den må være brukerens egen eller et barn som nks-foreldreansvar har bekreftet. Brukerens egen innboks følger vanlig postdeling i Salesforce. For et bekreftet barn hentes samtaler og samtalereferater uten postdeling, fordi det er nks-foreldreansvar som avgjør tilgangen. Barna i personvelgeren hentes på samme måte, så det trengs ingen `AccountShare`/`Person__Share` for barnet.
+`inboxHelper.getAccessibleInbox` tar imot `representedAccountId` og returnerer hele innboksen som `recent` og `older`, slik som i `main`. Kontoen kontrolleres først med `stoPersonContext.resolveAccountId`: den må være brukerens egen eller et barn fra personvalget som verifiseres på nytt med `kanRepresentere`. Brukerens egen innboks følger vanlig postdeling i Salesforce. For et bekreftet barn hentes samtaler og samtalereferater uten postdeling, fordi det er nks-foreldreansvar som avgjør tilgangen. Barna i personvelgeren hentes på samme måte, så det trengs ingen `AccountShare`/`Person__Share` for barnet.
 
 `crmStoMessaging` kaller `stoReplyContext.getReplyRecipientFirstName` direkte. Metoden bruker samme tilgjengelige avsenderkontekst som `getReplyContext`, slik at svarhilsenen ikke automatisk bruker barnets fornavn. `STO_Experience`, `Skriv_til_Oss` og `Skriv_til_oss_Service_Cloud_tilgang` gir tilgang til den nye Apex-klassen; objekt-, felt- og recordtilgang utvides ikke. Skrivefeltet forblir utilgjengelig hvis mottakeren ikke kan hentes.
 
-`stoPersonContext` eier brukeridentitet, personautorisasjon og felles aldersberegning. Innlogget bruker hentes én gang per aktør per transaksjon. `STO_RecordInfoController` beholder bare generiske postoppslag. `stoInboxHelper` henter og formaterer innboksen og bruker `stoReplyContext` til avsenderetiketter. Samtalekontekst caches ikke, slik at første innbyggermelding fortsatt kan endre avsendergrunnlaget i samme transaksjon. Triggerreglene henter samtalene samlet, mens innboksen bevisst skiller siste melding fra opprinnelig innsender.
+`stoPersonContext` eier brukeridentitet, personautorisasjon og felles aldersberegning. Innlogget bruker hentes én gang per aktør per transaksjon. `STO_RecordInfoController` beholder bare generiske postoppslag. `inboxHelper` henter og formaterer innboksen og bruker `stoReplyContext` til avsenderetiketter. Samtalekontekst caches ikke, slik at første innbyggermelding fortsatt kan endre avsendergrunnlaget i samme transaksjon. Triggerreglene henter samtalene samlet, mens innboksen bevisst skiller siste melding fra opprinnelig innsender.
 
 Repoets faste agentføringer ligger i [`.github/copilot-instructions.md`](.github/copilot-instructions.md). Ferdighetene [Nav Salesforce development](.github/skills/nav-salesforce-development/SKILL.md) og [Nav Salesforce release runbook](.github/skills/nav-salesforce-release-runbook/SKILL.md) brukes ved relevante oppgaver. Miljøhandlinger krever ny godkjenning av eksakt mål og handling; produksjon er alltid NO GO for agenten. Se [runbooken](docs/runbooks/original-sender-permissions.md) for validering, ansvar og eventuell metadataopprydding.
 
@@ -54,13 +58,13 @@ Repoets faste agentføringer ligger i [`.github/copilot-instructions.md`](.githu
 
 This package is dependant on the following packages
 
--   [crm-platform-base](https://github.com/navikt/crm-platform-base)
--   [crm-community-base](https://github.com/navikt/crm-community-base)
--   [crm-platform-access-control](https://github.com/navikt/crm-platform-access-control)
--   [crm-platform-oppgave](https://github.com/navikt/crm-platform-oppgave)
--   [crm-journal-utilities](https://github.com/navikt/crm-journal-utilities)
--   [crm-platform-integration](https://github.com/navikt/crm-platform-integration)
--   [crm-henvendelse](https://github.com/navikt/crm-henvendelse)
+- [crm-platform-base](https://github.com/navikt/crm-platform-base)
+- [crm-community-base](https://github.com/navikt/crm-community-base)
+- [crm-platform-access-control](https://github.com/navikt/crm-platform-access-control)
+- [crm-platform-oppgave](https://github.com/navikt/crm-platform-oppgave)
+- [crm-journal-utilities](https://github.com/navikt/crm-journal-utilities)
+- [crm-platform-integration](https://github.com/navikt/crm-platform-integration)
+- [crm-henvendelse](https://github.com/navikt/crm-henvendelse)
 
 ## Installation
 
@@ -121,13 +125,13 @@ Scratch-testene bruker tre syntetiske foreldre og to barn for å kontrollere per
     1. Publish siden
 1. Åpne en av testpersonkontoene og velg **Log in to Experience as User**.
 
-| Testperson | Syntetisk personident | Forventet backend-ansvar |
-| --- | --- | --- |
-| Doktor Proktor (Far) | 12345678901 | Beate og Ola |
-| Kari Normann (Mor) | 12345678902 | Beate og Ola |
-| Anne Normann (Medmor) | 12345678903 | Bare Beate |
-| Beate Normann | 12345678904 | Egen innboks, ingen representasjon |
-| Ola Normann | 12345678905 | Egen innboks, ingen representasjon |
+| Testperson            | Syntetisk personident | Forventet backend-ansvar           |
+| --------------------- | --------------------- | ---------------------------------- |
+| Doktor Proktor (Far)  | 12345678901           | Beate og Ola                       |
+| Kari Normann (Mor)    | 12345678902           | Beate og Ola                       |
+| Anne Normann (Medmor) | 12345678903           | Bare Beate                         |
+| Beate Normann         | 12345678904           | Egen innboks, ingen representasjon |
+| Ola Normann           | 12345678905           | Egen innboks, ingen representasjon |
 
 Testpersonene får separate community-innlogginger, slik at man kan bytte mellom Far, Mor, Medmor og barna. Doktor bruker den ene medlemsbaserte Plus-lisensen; de øvrige bruker login-baserte Plus-lisenser. Alle får ordinær tilgang til innboksen, uten passord i kildekoden.
 
@@ -151,42 +155,42 @@ Ruting av disse navngitte testpostene bruker vanlige assignment rules. Oppsettet
 
 `{BASE_URL}` er adressen til innboksen i valgt miljø, uten avsluttende skråstrek. I produksjon er den `https://innboks.nav.no/s`; i scratch org er den for eksempel `https://<org>.scratch.my.site.com/Innboks/s`. Sidene krever innlogging.
 
-| Funksjon | URL | Beskrivelse |
-| --- | --- | --- |
-| Innboksen | `{BASE_URL}` | Se siste og tidligere meldinger. |
-| Skriv ny STO | `{BASE_URL}/skriv-til-oss?category=<tema>` | Still et spørsmål innen valgt tema. |
-| Meld fra om endring (BTO) | `{BASE_URL}/beskjed-til-oss?category=endring-<tema>` | Meld fra om en endring. |
-| Trekk en søknad (BTO) | `{BASE_URL}/beskjed-til-oss?category=trekke-soknad-<tema>` | Trekk en søknad. |
-| Gi beskjed (BTO) | `{BASE_URL}/beskjed-til-oss?category=beskjed-<tema>` | Gi en beskjed. |
-| Vis en STO/STB | `{BASE_URL}/skriv-til-oss/<id>` | Åpne en eksisterende samtale. |
-| Vis en BTO | `{BASE_URL}/beskjed-til-oss/visning?samtale=<id>` | Åpne en tidligere innsendt beskjed. |
-| Vis en chat | `{BASE_URL}/chat/<id>` | Åpne en chat. |
-| Vis et samtalereferat | `{BASE_URL}/samtalereferat/<id>` | Åpne et samtalereferat. |
+| Funksjon                  | URL                                                        | Beskrivelse                         |
+| ------------------------- | ---------------------------------------------------------- | ----------------------------------- |
+| Innboksen                 | `{BASE_URL}`                                               | Se siste og tidligere meldinger.    |
+| Skriv ny STO              | `{BASE_URL}/skriv-til-oss?category=<tema>`                 | Still et spørsmål innen valgt tema. |
+| Meld fra om endring (BTO) | `{BASE_URL}/beskjed-til-oss?category=endring-<tema>`       | Meld fra om en endring.             |
+| Trekk en søknad (BTO)     | `{BASE_URL}/beskjed-til-oss?category=trekke-soknad-<tema>` | Trekk en søknad.                    |
+| Gi beskjed (BTO)          | `{BASE_URL}/beskjed-til-oss?category=beskjed-<tema>`       | Gi en beskjed.                      |
+| Vis en STO/STB            | `{BASE_URL}/skriv-til-oss/<id>`                            | Åpne en eksisterende samtale.       |
+| Vis en BTO                | `{BASE_URL}/beskjed-til-oss/visning?samtale=<id>`          | Åpne en tidligere innsendt beskjed. |
+| Vis en chat               | `{BASE_URL}/chat/<id>`                                     | Åpne en chat.                       |
+| Vis et samtalereferat     | `{BASE_URL}/samtalereferat/<id>`                           | Åpne et samtalereferat.             |
 
 ### Temaer for STO
 
 Bruk verdien som `category`, for eksempel `category=familie`.
 
-| Tema | `category` |
-| --- | --- |
-| Arbeid | `arbeid` |
-| Familie og barn | `familie` |
-| Helse og sykdom | `helse` |
-| Hjelpemidler og tilrettelegging | `hjelpemidler` |
-| Bor eller jobber i utlandet | `internasjonal` |
-| Pensjon | `pensjon` |
-| Pleiepenger for sykt barn | `pleiepenger` |
-| Ufør | `uf%C3%B8r` (URL-kodet `ufør`) |
-| Andre hjelpemidler | `andre-hjelpemidler` |
+| Tema                            | `category`                     |
+| ------------------------------- | ------------------------------ |
+| Arbeid                          | `arbeid`                       |
+| Familie og barn                 | `familie`                      |
+| Helse og sykdom                 | `helse`                        |
+| Hjelpemidler og tilrettelegging | `hjelpemidler`                 |
+| Bor eller jobber i utlandet     | `internasjonal`                |
+| Pensjon                         | `pensjon`                      |
+| Pleiepenger for sykt barn       | `pleiepenger`                  |
+| Ufør                            | `uf%C3%B8r` (URL-kodet `ufør`) |
+| Andre hjelpemidler              | `andre-hjelpemidler`           |
 
 ### Temaer for BTO
 
 Sett sammen prefikset og et tema fra samme rad. `category=endring-aap` gjelder endring for arbeidsavklaringspenger; et STO-tema alene er ikke nok.
 
-| Formål | Prefiks | Støttede temaer |
-| --- | --- | --- |
-| Meld fra om endring | `endring-` | `dagpenger`, `tiltakspenger`, `ventelonn`, `grunn-og-hjelpestonad`, `yrkesskadetrygd`, `omsorg-fosterhjem`, `arbeidsevne`, `enslig`, `barnetrygd`, `kontantstotte`, `bidrag`, `uforetrygd`, `tilleggsstonader`, `aap`, `foreldre`, `sykdom-familien`, `afp-offentlig`, `supplerende-stonad-flyktninger`, `supplerende-stonad-over-67`, `alderspensjon`, `gjenlevende`, `sykepenger`, `utland`, `yrkesskade` |
-| Trekk en søknad | `trekke-soknad-` | `arbeid`, `helse`, `utland`, `familie`, `pensjon`, `hjelpemidler`, `ufor` |
-| Gi beskjed | `beskjed-` | `trygdeavgift`, `sykepenger`, `menerstatning`, `afp-offentlig`, `afp-privat`, `kontor`, `fullmakt-lege`, `klage`, `taushetsplikt` |
+| Formål              | Prefiks          | Støttede temaer                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meld fra om endring | `endring-`       | `dagpenger`, `tiltakspenger`, `ventelonn`, `grunn-og-hjelpestonad`, `yrkesskadetrygd`, `omsorg-fosterhjem`, `arbeidsevne`, `enslig`, `barnetrygd`, `kontantstotte`, `bidrag`, `uforetrygd`, `tilleggsstonader`, `aap`, `foreldre`, `sykdom-familien`, `afp-offentlig`, `supplerende-stonad-flyktninger`, `supplerende-stonad-over-67`, `alderspensjon`, `gjenlevende`, `sykepenger`, `utland`, `yrkesskade` |
+| Trekk en søknad     | `trekke-soknad-` | `arbeid`, `helse`, `utland`, `familie`, `pensjon`, `hjelpemidler`, `ufor`                                                                                                                                                                                                                                                                                                                                   |
+| Gi beskjed          | `beskjed-`       | `trygdeavgift`, `sykepenger`, `menerstatning`, `afp-offentlig`, `afp-privat`, `kontor`, `fullmakt-lege`, `klage`, `taushetsplikt`                                                                                                                                                                                                                                                                           |
 
 En manglende eller ukjent `category` viser en feilside i stedet for meldingsskjemaet.

@@ -1,8 +1,14 @@
 <template>
-    <c-community-thread-viewer
-        record-id={_recordId}
-        max-length={maxLength}
-        log-amplitude-event
-        onlogevent={logAmplitudeEvent}
-    ></c-community-thread-viewer>
+    <template lwc:if={viewData}>
+        <c-community-thread-viewer
+            record-id={_recordId}
+            view-data={viewData}
+            max-length={maxLength}
+            log-amplitude-event
+            onlogevent={logAmplitudeEvent}
+        ></c-community-thread-viewer>
+    </template>
+    <template lwc:elseif={loadError}>
+        <c-ds-alert alert-type="danger" alert-text={loadError} class="load-error"></c-ds-alert>
+    </template>
 </template>

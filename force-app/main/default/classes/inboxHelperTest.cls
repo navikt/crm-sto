@@ -1,5 +1,5 @@
 @isTest
-public with sharing class stoInboxHelperTest {
+public with sharing class inboxHelperTest {
     @TestSetup
     static void makeData() {
         STO_TestDataFactory.createRecord(new Person__c(Name = '12345678910'));
@@ -44,7 +44,7 @@ public with sharing class stoInboxHelperTest {
     static void inboxRequiresPersonAccountUserTest() {
         Test.startTest();
         try {
-            stoInboxHelper.getAccessibleInbox(null);
+            inboxHelper.getAccessibleInbox(null);
             Assert.fail('A user without a person account must not get an inbox.');
         } catch (AuraHandledException error) {
             Assert.areEqual('Du har ikke tilgang til samtalene for denne personen.', error.getMessage());
@@ -68,7 +68,7 @@ public with sharing class stoInboxHelperTest {
         insert cn;
 
         Test.startTest();
-        List<stoInboxHelper.thread> tList = stoInboxHelper.getThreads();
+        List<inboxHelper.thread> tList = inboxHelper.getThreads();
         Test.stopTest();
 
         Assert.areEqual(false, tList.isEmpty());
@@ -94,7 +94,7 @@ public with sharing class stoInboxHelperTest {
         insert cn;
 
         Test.startTest();
-        List<stoInboxHelper.thread> tList = stoInboxHelper.getRecentThreads();
+        List<inboxHelper.thread> tList = inboxHelper.getRecentThreads();
         Test.stopTest();
 
         Assert.areEqual(false, tList.isEmpty());
@@ -110,14 +110,14 @@ public with sharing class stoInboxHelperTest {
     static void openThreadEndpointValidatesBeforeResolvingPersonTest() {
         for (String category : new List<String>{ null, 'Unknown category' }) {
             try {
-                stoInboxHelper.getAccessibleOpenThreadsForPerson(category, 'STO', null);
+                inboxHelper.getAccessibleOpenThreadsForPerson(category, 'STO', null);
                 Assert.fail('The endpoint called by the form must validate categories itself.');
             } catch (stoHelperClass.InvalidThreadDataException expected) {
                 Assert.isNotNull(expected.getMessage());
             }
         }
         try {
-            stoInboxHelper.getAccessibleOpenThreadsForPerson('Arbeid', 'Unsupported type', null);
+            inboxHelper.getAccessibleOpenThreadsForPerson('Arbeid', 'Unsupported type', null);
             Assert.fail('Unsupported thread types must fail before person resolution.');
         } catch (stoHelperClass.InvalidThreadDataException expected) {
             Assert.isNotNull(expected.getMessage());
@@ -178,7 +178,7 @@ public with sharing class stoInboxHelperTest {
             }
         }
         Test.startTest();
-        List<stoInboxHelper.thread> cards = stoInboxHelper.getOpenThreadsForAccount('arbeid', 'STO', subject.Id);
+        List<inboxHelper.thread> cards = inboxHelper.getOpenThreadsForAccount('arbeid', 'STO', subject.Id);
         Test.stopTest();
         Assert.areEqual(2, cards.size());
         for (Integer i = 0; i < cards.size(); i++) {
@@ -192,7 +192,7 @@ public with sharing class stoInboxHelperTest {
         Conversation_Note__c cn = [SELECT Id FROM Conversation_Note__c LIMIT 1];
 
         Test.startTest();
-        stoInboxHelper.markAsRead(cn.Id);
+        inboxHelper.markAsRead(cn.Id);
         Test.stopTest();
 
         Boolean updatedCn = [SELECT CRM_Is_Read__c FROM Conversation_Note__c WHERE Id = :cn.Id]?.CRM_Is_Read__c;

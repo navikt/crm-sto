@@ -75,17 +75,8 @@ public with sharing class stoPersonContext {
         if (String.isBlank(personIdentifier)) {
             throw new stoHelperClass.InvalidThreadDataException('A represented person identifier is required.');
         }
-        String adultBirthDate = String.valueOf(Date.today().addYears(-18));
-        String today = String.valueOf(Date.today());
-        List<Account> accounts = new RepresentedAccounts().find(personIdentifier);
-        if (
-            accounts.size() != 1 ||
-            accounts[0].PersonContactId == null ||
-            accounts[0].CRM_Person__r.INT_Confidential__c != 'UGRADERT' ||
-            String.isBlank(accounts[0].CRM_Person__r.INT_DateOfBirth__c) ||
-            accounts[0].CRM_Person__r.INT_DateOfBirth__c.compareTo(adultBirthDate) <= 0 ||
-            accounts[0].CRM_Person__r.INT_DateOfBirth__c.compareTo(today) > 0
-        ) {
+        List<Account> accounts = new RepresentedAccounts().getByPersonIdentifiers(new Set<String>{ personIdentifier });
+        if (accounts.size() != 1 || !isEligibleChild(accounts[0])) {
             stoHelperClass.logError(
                 'Unable to resolve a unique eligible account and contact for the represented person.'
             );
@@ -113,7 +104,7 @@ public with sharing class stoPersonContext {
             }
             for (PersonOption child : getRepresentableChildren()) {
                 if (child.value == representedAccountId) {
-                    return child.value;
+                    return resolveThreadAccountIdentity(child.representedPersonIdentifier).accountId;
                 }
             }
         }
@@ -132,7 +123,38 @@ public with sharing class stoPersonContext {
         if (childIdents.isEmpty()) {
             return new List<Account>();
         }
-        return new RepresentedAccounts().children(childIdents);
+        List<Account> accounts = new RepresentedAccounts().getByPersonIdentifiers(childIdents);
+        Set<String> resolvedIdents = new Set<String>();
+        List<Account> eligible = new List<Account>();
+        for (Account child : accounts) {
+            if (resolvedIdents.contains(child.CRM_Person__r.Name)) {
+                stoHelperClass.logError('Multiple Person Accounts were found for an authorized child.');
+                throw stoHelperClass.handledError('Kunne ikke hente barn du kan representere. Prøv igjen senere.');
+            }
+            resolvedIdents.add(child.CRM_Person__r.Name);
+            if (isEligibleChild(child)) {
+                eligible.add(child);
+            }
+        }
+        return eligible;
+    }
+
+    private static Boolean isEligibleChild(Account child) {
+        if (child.PersonContactId == null || child.CRM_Person__r?.INT_Confidential__c != 'UGRADERT') {
+            return false;
+        }
+        String birthDateValue = child.CRM_Person__r.INT_DateOfBirth__c;
+        if (String.isBlank(birthDateValue)) {
+            return false;
+        }
+        Date birthDate;
+        try {
+            birthDate = Date.valueOf(birthDateValue);
+        } catch (TypeException error) {
+            stoHelperClass.logError('An authorized child has an invalid birth date.');
+            throw stoHelperClass.handledError('Kunne ikke hente barn du kan representere. Prøv igjen senere.');
+        }
+        return birthDate > Date.today().addYears(-18) && birthDate <= Date.today();
     }
 
     private static Set<String> verifiedChildIdents() {
@@ -174,31 +196,19 @@ public with sharing class stoPersonContext {
 
     // nks-foreldreansvar decides who a parent may represent, so represented accounts are read without record sharing.
     private without sharing class RepresentedAccounts {
-        public List<Account> children(Set<String> verifiedChildIdents) {
-            // PersonHandler stores birth dates as ISO strings, not Account.PersonBirthdate.
-            String adultBirthDate = String.valueOf(Date.today().addYears(-18));
-            String today = String.valueOf(Date.today());
+        public List<Account> getByPersonIdentifiers(Set<String> personIdentifiers) {
             return [
-                SELECT Id, Name, PersonContactId, CRM_Person__r.Name, CRM_Person__r.INT_DateOfBirth__c
+                SELECT
+                    Id,
+                    Name,
+                    PersonContactId,
+                    CRM_Person__r.Name,
+                    CRM_Person__r.INT_Confidential__c,
+                    CRM_Person__r.INT_DateOfBirth__c
                 FROM Account
-                WHERE
-                    IsPersonAccount = TRUE
-                    AND CRM_Person__r.Name IN :verifiedChildIdents
-                    AND CRM_Person__r.INT_Confidential__c = 'UGRADERT'
-                    AND CRM_Person__r.INT_DateOfBirth__c > :adultBirthDate
-                    AND CRM_Person__r.INT_DateOfBirth__c <= :today
+                WHERE IsPersonAccount = TRUE AND CRM_Person__r.Name IN :personIdentifiers
                 WITH SYSTEM_MODE
-                ORDER BY Name
-            ];
-        }
-
-        public List<Account> find(String personIdentifier) {
-            return [
-                SELECT Id, PersonContactId, CRM_Person__r.INT_Confidential__c, CRM_Person__r.INT_DateOfBirth__c
-                FROM Account
-                WHERE IsPersonAccount = TRUE AND CRM_Person__r.Name = :personIdentifier
-                WITH SYSTEM_MODE
-                LIMIT 2
+                ORDER BY Name, Id
             ];
         }
     }

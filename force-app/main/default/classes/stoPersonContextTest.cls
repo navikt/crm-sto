@@ -66,6 +66,20 @@ public with sharing class stoPersonContextTest {
         }
     }
 
+    private class FamilyMock implements HttpCalloutMock {
+        public BarnMock listing;
+        public VerificationMock verification;
+
+        public FamilyMock(List<String> childIdents, Boolean canRepresent) {
+            listing = new BarnMock(200, barnBody(childIdents));
+            verification = new VerificationMock(200, '{"kanRepresentere":' + canRepresent + '}');
+        }
+
+        public HttpResponse respond(HttpRequest request) {
+            return request.getEndpoint().endsWith('/barn') ? listing.respond(request) : verification.respond(request);
+        }
+    }
+
     @TestSetup
     static void setup() {
         List<Profile> fixtureProfiles = [
@@ -283,6 +297,518 @@ public with sharing class stoPersonContextTest {
             children.add(new Map<String, Object>{ 'ident' => ident });
         }
         return JSON.serialize(new Map<String, Object>{ 'barn' => children });
+    }
+
+    private static Thread__c threadForView(String ident) {
+        Account owner = ident == null ? null : account(ident);
+        Thread__c thread = new Thread__c(
+            Name = 'Skriv til oss',
+            CRM_Account__c = owner?.Id,
+            CRM_Contact__c = owner?.PersonContactId,
+            CRM_Thread_Type__c = 'STO',
+            STO_Category__c = 'Familie',
+            RecordTypeId = Thread__c.SObjectType.getDescribe()
+                .getRecordTypeInfosByDeveloperName()
+                .get('NKS_Thread')
+                .getRecordTypeId()
+        );
+        insert as system thread;
+        insert as system new Message__c(
+            CRM_Thread__c = thread.Id,
+            CRM_From_Contact__c = owner?.PersonContactId,
+            CRM_Message_Text__c = 'A message for the thread owner',
+            CRM_Type__c = 'Message'
+        );
+        return thread;
+    }
+
+    private static void assertThreadEndpointsUnavailable(Id threadId) {
+        for (Boolean markAsRead : new List<Boolean>{ false, true }) {
+            try {
+                if (markAsRead) {
+                    stoThreadView.markAsRead(threadId);
+                } else {
+                    stoThreadView.getThreadView(threadId);
+                }
+                Assert.fail('Denied thread operations must not return data or succeed');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual('Thread not found or unavailable.', expected.getMessage());
+            }
+        }
+    }
+
+    @IsTest
+    static void verifiedParentCanReadUnsharedThreadAndMessages() {
+        User viewer = parent();
+        Thread__c thread = threadForView(FIRST_CHILD_IDENT);
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
+            stoThreadView.ViewData view = stoThreadView.getThreadView(thread.Id);
+            Assert.areEqual(thread.Id, view.thread.Id);
+            Assert.areEqual('group', view.messageGroups[0].type);
+            Assert.areEqual(
+                'A message for the thread owner',
+                view.messageGroups[0].groupMessages[0].message.CRM_Message_Text__c
+            );
+            Assert.isFalse(view.replyContext.canReply, 'Reading does not grant another sender reply rights');
+            Assert.areEqual(1, mock.listing.calls);
+            Assert.areEqual(1, mock.verification.calls);
+            mock.verification.responseBody = '{"kanRepresentere":false}';
+            try {
+                stoThreadView.getThreadView(thread.Id);
+                Assert.fail('Every retrieval must reverify the relationship');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual('Thread not found or unavailable.', expected.getMessage());
+                Assert.areEqual(2, mock.verification.calls);
+            }
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void threadEndpointsHideMissingAccountlessAndUnrelatedThreads() {
+        User viewer = parent();
+        Thread__c thread = threadForView(UNRETURNED_CHILD_IDENT);
+        Thread__c accountless = threadForView(null);
+        Thread__c missing = threadForView(SECOND_CHILD_IDENT);
+        delete missing;
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            assertThreadEndpointsUnavailable(missing.Id);
+            assertThreadEndpointsUnavailable(accountless.Id);
+            assertThreadEndpointsUnavailable(thread.Id);
+        }
+        Test.stopTest();
+        Assert.areEqual(0, mock.verification.calls);
+        Assert.areEqual(
+            0,
+            [
+                SELECT COUNT()
+                FROM Message__c
+                WHERE CRM_Thread__c IN :new Set<Id>{ thread.Id, accountless.Id } AND CRM_Read__c = TRUE
+            ],
+            'Denied requests must not change read state'
+        );
+    }
+
+    @IsTest
+    static void threadReadFailsClosedWhenVerificationServiceFails() {
+        User viewer = parent();
+        Thread__c thread = threadForView(FIRST_CHILD_IDENT);
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        mock.verification.statusCode = 503;
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            assertThreadEndpointsUnavailable(thread.Id);
+        }
+        Test.stopTest();
+        Assert.areEqual(2, mock.verification.calls);
+        Assert.isFalse([SELECT CRM_Read__c FROM Message__c WHERE CRM_Thread__c = :thread.Id].CRM_Read__c);
+    }
+
+    @IsTest
+    static void threadEndpointsHideChildListingFailure() {
+        User viewer = parent();
+        Thread__c thread = threadForView(FIRST_CHILD_IDENT);
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        mock.listing.statusCode = 503;
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            assertThreadEndpointsUnavailable(thread.Id);
+        }
+        Test.stopTest();
+        Assert.areEqual(2, mock.listing.calls);
+        Assert.areEqual(0, mock.verification.calls);
+        Assert.isFalse([SELECT CRM_Read__c FROM Message__c WHERE CRM_Thread__c = :thread.Id].CRM_Read__c);
+    }
+
+    @IsTest
+    static void threadEndpointsHideInvalidChildListing() {
+        User viewer = parent();
+        Thread__c thread = threadForView(FIRST_CHILD_IDENT);
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        mock.listing.responseBody = '{"barn":[{}]}';
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            assertThreadEndpointsUnavailable(thread.Id);
+        }
+        Test.stopTest();
+        Assert.areEqual(2, mock.listing.calls);
+        Assert.areEqual(0, mock.verification.calls);
+        Assert.isFalse([SELECT CRM_Read__c FROM Message__c WHERE CRM_Thread__c = :thread.Id].CRM_Read__c);
+    }
+
+    @IsTest
+    static void legacySharingDoesNotBypassRevokedParentalResponsibility() {
+        User viewer = parent();
+        Thread__c thread = threadForView(FIRST_CHILD_IDENT);
+        insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, false);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(1, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
+            assertThreadEndpointsUnavailable(thread.Id);
+            Assert.areEqual(2, mock.verification.calls);
+        }
+        Test.stopTest();
+        Assert.isFalse([SELECT CRM_Read__c FROM Message__c WHERE CRM_Thread__c = :thread.Id].CRM_Read__c);
+    }
+
+    @IsTest
+    static void ownThreadDoesNotRequireParentalVerification() {
+        User viewer = parent();
+        Thread__c thread = threadForView(PARENT_IDENT);
+        insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        FamilyMock mock = new FamilyMock(new List<String>(), false);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            stoPersonContext.currentUser();
+            Integer queriesBefore = Limits.getQueries();
+            stoThreadView.ViewData view = stoThreadView.getThreadView(thread.Id);
+            Assert.areEqual(
+                2,
+                Limits.getQueries() - queriesBefore,
+                'Own-thread viewing must use one combined thread/reply-context query and one messages query'
+            );
+            Assert.areEqual(thread.Id, view.thread.Id);
+            Assert.areEqual(
+                'A message for the thread owner',
+                view.messageGroups[0].groupMessages[0].message.CRM_Message_Text__c
+            );
+            Assert.isTrue(view.replyContext.canReply);
+            Assert.areEqual(0, mock.listing.calls);
+            Assert.areEqual(0, mock.verification.calls);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void threadViewReplyContextIgnoresEarlierEventsAndInternalMessages() {
+        User viewer = parent();
+        Account child = account(FIRST_CHILD_IDENT);
+        Thread__c thread = threadForView(PARENT_IDENT);
+        Message__c original = [SELECT Id FROM Message__c WHERE CRM_Thread__c = :thread.Id];
+        Datetime sent = System.now();
+        update new Message__c(Id = original.Id, CRM_Sent_date__c = sent);
+        insert new List<Message__c>{
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Earlier event',
+                CRM_Type__c = 'Event',
+                CRM_From_Contact__c = child.PersonContactId,
+                CRM_Sent_date__c = sent.addMinutes(-2)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Earlier internal message',
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addMinutes(-1)
+            )
+        };
+        insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        Test.startTest();
+        System.runAs(viewer) {
+            stoThreadView.ViewData view = stoThreadView.getThreadView(thread.Id);
+            Assert.isTrue(view.replyContext.canReply);
+            Assert.isFalse(view.replyContext.wasStartedOnBehalfOfOwner);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void ownThreadFastPathRejectsInvalidViewerIdentity() {
+        User viewer = parent();
+        Thread__c thread = threadForView(PARENT_IDENT);
+        insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        Test.startTest();
+        System.runAs(viewer) {
+            User cachedViewer = stoPersonContext.currentUser();
+            cachedViewer.ContactId = null;
+            assertThreadEndpointsUnavailable(thread.Id);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void ownUnsharedThreadRemainsUnavailable() {
+        User viewer = parent();
+        Thread__c thread = threadForView(PARENT_IDENT);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
+            try {
+                stoThreadView.getThreadView(thread.Id);
+                Assert.fail('System-mode queries must still respect sharing for the viewer own threads');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual('Thread not found or unavailable.', expected.getMessage());
+            }
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void verifiedParentCanMarkUnsharedMessagesAsRead() {
+        User viewer = parent();
+        Thread__c thread = threadForView(FIRST_CHILD_IDENT);
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            stoThreadView.markAsRead(thread.Id);
+            Assert.areEqual(1, mock.verification.calls);
+        }
+        Test.stopTest();
+        Message__c message = [
+            SELECT CRM_Read__c, CRM_Read_Datetime__c
+            FROM Message__c
+            WHERE CRM_Thread__c = :thread.Id
+        ];
+        Assert.isTrue(message.CRM_Read__c);
+        Assert.isNotNull(message.CRM_Read_Datetime__c);
+    }
+
+    @IsTest
+    static void verifiedParentCanReplyToUnsharedChildThreadTheyStarted() {
+        User viewer = parent();
+        Thread__c thread = lookupThread(account(FIRST_CHILD_IDENT), 'Familie', 'STO', false);
+        insert as system new Message__c(
+            CRM_Thread__c = thread.Id,
+            CRM_Message_Text__c = 'Started by the parent',
+            CRM_From_Contact__c = viewer.ContactId,
+            CRM_Type__c = 'Message'
+        );
+        Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.isTrue(stoThreadView.createThreadMessage(thread.Id, 'Follow-up'));
+        }
+        Test.stopTest();
+        List<Message__c> messages = [
+            SELECT CRM_Message_Text__c, CRM_From_Contact__c, CRM_Read__c
+            FROM Message__c
+            WHERE CRM_Thread__c = :thread.Id
+            ORDER BY CreatedDate ASC, Id ASC
+        ];
+        Assert.areEqual(2, messages.size());
+        Message__c reply = messages[1];
+        Assert.areEqual('Follow-up', reply.CRM_Message_Text__c);
+        Assert.areEqual(viewer.ContactId, reply.CRM_From_Contact__c);
+        Assert.isTrue(reply.CRM_Read__c);
+    }
+
+    @IsTest
+    static void verifiedParentCannotReplyToChildThreadStartedByChild() {
+        User viewer = parent();
+        Thread__c thread = threadForView(FIRST_CHILD_IDENT);
+        Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
+        Test.startTest();
+        System.runAs(viewer) {
+            try {
+                stoThreadView.createThreadMessage(thread.Id, 'Not the original sender');
+                Assert.fail('Only the person who started the conversation may reply');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual(stoReplyContext.READ_ONLY_MESSAGE, expected.getMessage());
+            }
+        }
+        Test.stopTest();
+        Assert.areEqual(1, [SELECT COUNT() FROM Message__c WHERE CRM_Thread__c = :thread.Id]);
+    }
+
+    private static Conversation_Note__c noteForView(String ident) {
+        Conversation_Note__c note = new Conversation_Note__c(
+            CRM_Account__c = ident == null ? null : account(ident).Id,
+            CRM_Is_Read__c = false,
+            CRM_Created_By_Ident__c = 'A123456',
+            CRM_Conversation_Note__c = 'A conversation note for the owner',
+            CRM_Date_Time_Registered__c = System.now()
+        );
+        insert note;
+        return [
+            SELECT Id, CRM_API_Reference__c, CRM_Registered_Datetime_Formula__c
+            FROM Conversation_Note__c
+            WHERE Id = :note.Id
+        ];
+    }
+
+    private static void assertNoteUnavailable(Id noteId) {
+        try {
+            conversationNoteView.getNoteView(noteId);
+            Assert.fail('Denied note requests must not return data');
+        } catch (AuraHandledException expected) {
+            Assert.areEqual('Conversation note not found or unavailable.', expected.getMessage());
+        }
+    }
+
+    @IsTest
+    static void verifiedParentCanReadUnsharedNotesWithAccountScopedRelatedNotes() {
+        User viewer = parent();
+        Conversation_Note__c root = noteForView(FIRST_CHILD_IDENT);
+        Conversation_Note__c related = noteForView(FIRST_CHILD_IDENT);
+        Conversation_Note__c unrelated = noteForView(SECOND_CHILD_IDENT);
+        update new List<Conversation_Note__c>{
+            new Conversation_Note__c(Id = root.Id, CRM_Henvendelse_BehandlingskjedeId__c = root.CRM_API_Reference__c),
+            new Conversation_Note__c(
+                Id = related.Id,
+                CRM_Henvendelse_BehandlingskjedeId__c = root.CRM_API_Reference__c
+            ),
+            new Conversation_Note__c(
+                Id = unrelated.Id,
+                CRM_Henvendelse_BehandlingskjedeId__c = root.CRM_API_Reference__c
+            )
+        };
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Conversation_Note__c WHERE Id = :root.Id]);
+            conversationNoteView.ViewData view = conversationNoteView.getNoteView(root.Id);
+            Assert.isFalse(view.isOwnNote);
+            Assert.areEqual(root.Id, view.note.Id);
+            Assert.areEqual('A conversation note for the owner', view.note.CRM_Conversation_Note__c);
+            Assert.areEqual(root.CRM_Registered_Datetime_Formula__c, view.note.CRM_Registered_Datetime_Formula__c);
+            Assert.areEqual(1, view.relatedNotes.size());
+            Assert.areEqual(related.Id, view.relatedNotes[0].Id);
+            view = conversationNoteView.getNoteView(related.Id);
+            Assert.areEqual(1, view.relatedNotes.size());
+            Assert.areEqual(root.Id, view.relatedNotes[0].Id);
+            Assert.areEqual(2, mock.verification.calls);
+        }
+        Test.stopTest();
+        Conversation_Note__c saved = [
+            SELECT CRM_Is_Read__c, CRM_Read_Date__c
+            FROM Conversation_Note__c
+            WHERE Id = :root.Id
+        ];
+        Assert.isFalse(saved.CRM_Is_Read__c);
+        Assert.isNull(saved.CRM_Read_Date__c);
+    }
+
+    @IsTest
+    static void noteAccessIsReverifiedAfterRevocation() {
+        User viewer = parent();
+        Conversation_Note__c note = noteForView(FIRST_CHILD_IDENT);
+        insert new Conversation_Note__Share(ParentId = note.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(note.Id, conversationNoteView.getNoteView(note.Id).note.Id);
+            mock.verification.responseBody = '{"kanRepresentere":false}';
+            assertNoteUnavailable(note.Id);
+            Assert.areEqual(2, mock.verification.calls);
+        }
+        Test.stopTest();
+        Assert.isFalse([SELECT CRM_Is_Read__c FROM Conversation_Note__c WHERE Id = :note.Id].CRM_Is_Read__c);
+    }
+
+    @IsTest
+    static void noteEndpointsHideMissingAccountlessAndUnrelatedNotes() {
+        User viewer = parent();
+        Conversation_Note__c unrelated = noteForView(UNRETURNED_CHILD_IDENT);
+        Conversation_Note__c accountless = noteForView(null);
+        Conversation_Note__c missing = noteForView(SECOND_CHILD_IDENT);
+        delete missing;
+        Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
+        Test.startTest();
+        System.runAs(viewer) {
+            assertNoteUnavailable(unrelated.Id);
+            assertNoteUnavailable(accountless.Id);
+            assertNoteUnavailable(missing.Id);
+        }
+        Test.stopTest();
+        Assert.areEqual(
+            0,
+            [
+                SELECT COUNT()
+                FROM Conversation_Note__c
+                WHERE Id IN :new Set<Id>{ unrelated.Id, accountless.Id } AND CRM_Is_Read__c = TRUE
+            ]
+        );
+    }
+
+    @IsTest
+    static void noteEndpointsFailClosedWhenVerificationFails() {
+        User viewer = parent();
+        Conversation_Note__c note = noteForView(FIRST_CHILD_IDENT);
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true);
+        mock.verification.statusCode = 503;
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            assertNoteUnavailable(note.Id);
+        }
+        Test.stopTest();
+        Assert.isFalse([SELECT CRM_Is_Read__c FROM Conversation_Note__c WHERE Id = :note.Id].CRM_Is_Read__c);
+    }
+
+    @IsTest
+    static void ownNotesPreserveSharingWithoutParentalVerification() {
+        User viewer = parent();
+        Conversation_Note__c visible = noteForView(PARENT_IDENT);
+        Conversation_Note__c hidden = noteForView(PARENT_IDENT);
+        update new Conversation_Note__c(
+            Id = visible.Id,
+            CRM_Henvendelse_BehandlingskjedeId__c = visible.CRM_API_Reference__c
+        );
+        insert new Conversation_Note__Share(ParentId = visible.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        FamilyMock mock = new FamilyMock(new List<String>(), false);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Conversation_Note__c WHERE Id = :hidden.Id]);
+            stoPersonContext.currentUser();
+            Integer queriesBefore = Limits.getQueries();
+            conversationNoteView.ViewData view = conversationNoteView.getNoteView(visible.Id);
+            Assert.areEqual(
+                2,
+                Limits.getQueries() - queriesBefore,
+                'Own-note viewing must use only the note query and the related-notes query'
+            );
+            Assert.areEqual(visible.Id, view.note.Id);
+            Assert.isTrue(view.isOwnNote);
+            assertNoteUnavailable(hidden.Id);
+            Assert.areEqual(0, mock.listing.calls);
+            Assert.areEqual(0, mock.verification.calls);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void ownNoteFastPathRejectsInvalidViewerIdentity() {
+        User viewer = parent();
+        Conversation_Note__c note = noteForView(PARENT_IDENT);
+        insert new Conversation_Note__Share(ParentId = note.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        Test.startTest();
+        System.runAs(viewer) {
+            User cachedViewer = stoPersonContext.currentUser();
+            cachedViewer.ContactId = null;
+            assertNoteUnavailable(note.Id);
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void noteEndpointsRejectInvalidIds() {
+        Test.startTest();
+        for (String invalidId : new List<String>{ null, '', 'not-an-id', UserInfo.getUserId() }) {
+            try {
+                conversationNoteView.getNoteView(invalidId);
+                Assert.fail('A conversation note ID is required');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual('A valid conversation note ID is required.', expected.getMessage());
+            }
+        }
+        Test.stopTest();
     }
 
     private static void assertReturnedAccounts(List<stoPersonContext.PersonOption> options, Set<String> idents) {
@@ -627,6 +1153,7 @@ public with sharing class stoPersonContextTest {
 
     @isTest
     static void representedIdentityRequiresUniquePersonAccountTest() {
+        User viewer = parent();
         Account child = account(FIRST_CHILD_IDENT);
         Assert.areEqual(child.Id, stoPersonContext.getRepresentedAccountIdentity(FIRST_CHILD_IDENT).accountId);
         Account duplicate = new Account(
@@ -642,6 +1169,15 @@ public with sharing class stoPersonContextTest {
             Assert.fail('Two Person Accounts for one person must not resolve arbitrarily.');
         } catch (stoHelperClass.ChildAccountNotFoundException expected) {
             Assert.isFalse(expected.getMessage().contains(FIRST_CHILD_IDENT));
+        }
+        Test.setMock(HttpCalloutMock.class, new BarnMock(200, barnBody(new List<String>{ FIRST_CHILD_IDENT })));
+        System.runAs(viewer) {
+            try {
+                stoPersonContext.getRepresentableChildren();
+                Assert.fail('Duplicate Person Accounts must not appear as selectable children.');
+            } catch (AuraHandledException expected) {
+                Assert.isFalse(expected.getMessage().contains(FIRST_CHILD_IDENT));
+            }
         }
     }
 
@@ -689,7 +1225,7 @@ public with sharing class stoPersonContextTest {
             Assert.areEqual(child.Id, identity.accountId);
             Assert.areEqual(child.PersonContactId, identity.contactId);
             Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
-            Assert.areEqual(0, stoInboxHelper.getOpenThreadsForAccount('Familie', 'STO', identity.accountId).size());
+            Assert.areEqual(0, inboxHelper.getOpenThreadsForAccount('Familie', 'STO', identity.accountId).size());
         }
         Assert.areEqual(1, mock.calls);
         Test.stopTest();
@@ -776,6 +1312,53 @@ public with sharing class stoPersonContextTest {
         Test.stopTest();
     }
 
+    @isTest
+    static void representedThreadCanBeCreatedWithoutAccountSharingTest() {
+        User viewer = parent();
+        Account child = account(UNSHARED_CHILD_IDENT);
+        VerificationMock mock = new VerificationMock(200, '{"kanRepresentere":true}');
+        mock.childIdentifier = UNSHARED_CHILD_IDENT;
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
+            stoHelperClass.ThreadData info = representedThreadData();
+            info.representedPersonIdentifier = UNSHARED_CHILD_IDENT;
+            Thread__c thread = stoHelperClass.createThread(info);
+            Assert.areEqual(child.Id, thread.CRM_Account__c);
+            Assert.areEqual(child.PersonContactId, thread.CRM_Contact__c);
+        }
+        Test.stopTest();
+        Message__c message = [
+            SELECT CRM_From_Contact__c
+            FROM Message__c
+            WHERE CRM_Thread__r.CRM_Account__c = :child.Id
+        ];
+        Assert.areEqual(viewer.ContactId, message.CRM_From_Contact__c);
+    }
+
+    @isTest
+    static void originalSenderCanWriteToUnsharedChildThreadTest() {
+        User viewer = parent();
+        Account child = account(UNSHARED_CHILD_IDENT);
+        // Owned by the test runner, so the parent has no record access to the child's thread.
+        Thread__c thread = lookupThread(child, 'Familie', 'STO', false);
+        insert as system new Message__c(
+            CRM_Thread__c = thread.Id,
+            CRM_Message_Text__c = 'Started by the parent',
+            CRM_From_Contact__c = viewer.ContactId,
+            CRM_Type__c = 'Message'
+        );
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
+            Message__c reply = new Message__c(CRM_Thread__c = thread.Id, CRM_Message_Text__c = 'Reply');
+            stoReplyContext.checkMessages(new List<Message__c>{ reply });
+            Assert.isFalse(reply.hasErrors(), 'The original sender may write without record access to the thread');
+        }
+        Test.stopTest();
+    }
+
     private static Thread__c lookupThread(Account subject, String category, String type, Boolean withMessage) {
         Id recordTypeId = Thread__c.SObjectType.getDescribe()
             .getRecordTypeInfosByDeveloperName()
@@ -813,20 +1396,16 @@ public with sharing class stoPersonContextTest {
             Thread__c bto = lookupThread(self, 'Familie', 'BTO', true);
 
             Test.startTest();
-            List<stoInboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson(
-                'Familie',
-                'STO',
-                null
-            );
+            List<inboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson('Familie', 'STO', null);
             Set<Id> actualIds = new Set<Id>();
-            for (stoInboxHelper.thread item : threads) {
+            for (inboxHelper.thread item : threads) {
                 actualIds.add(item.recordId);
                 Assert.isNotNull(item.latestmessage);
                 Assert.areEqual('Åpen', item.status);
                 Assert.isNull(item.inboxSenderLabel, 'The sender does not need a label for their own threads');
             }
             Assert.areEqual(new Set<Id>{ sto.Id, legacy.Id }, actualIds);
-            List<stoInboxHelper.thread> btoThreads = stoHelperClass.getAccessibleOpenThreadsForPerson(
+            List<inboxHelper.thread> btoThreads = stoHelperClass.getAccessibleOpenThreadsForPerson(
                 'Familie',
                 'BTO',
                 self.Id
@@ -863,7 +1442,7 @@ public with sharing class stoPersonContextTest {
             Assert.areEqual(0, stoHelperClass.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
             Assert.areEqual(0, stoHelperClass.getOpenThreads('Familie', 'STO').size());
             Assert.areEqual(0, stoHelperClass.getOpenThreadsForPerson('Familie', 'STO', null).size());
-            Assert.areEqual(0, stoInboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
+            Assert.areEqual(0, inboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
             lookupThread(account(PARENT_IDENT), 'Familie', 'STO', false);
             Assert.areEqual(
                 0,
@@ -890,14 +1469,14 @@ public with sharing class stoPersonContextTest {
         insert new Thread__Share(ParentId = thread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
         Test.startTest();
         System.runAs(viewer) {
-            Test.setMock(HttpCalloutMock.class, new BarnMock(200, barnBody(new List<String>{ FIRST_CHILD_IDENT })));
-            List<stoInboxHelper.thread> byAccount = stoInboxHelper.getAccessibleOpenThreadsForPerson(
+            Test.setMock(HttpCalloutMock.class, new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, true));
+            List<inboxHelper.thread> byAccount = inboxHelper.getAccessibleOpenThreadsForPerson(
                 'familie',
                 'STO',
                 child.Id
             );
             Test.setMock(HttpCalloutMock.class, new VerificationMock(200, '{"kanRepresentere":true}'));
-            List<stoInboxHelper.thread> byIdentifier = stoHelperClass.getOpenThreadsForPerson(
+            List<inboxHelper.thread> byIdentifier = stoHelperClass.getOpenThreadsForPerson(
                 'familie',
                 'STO',
                 FIRST_CHILD_IDENT
@@ -912,24 +1491,40 @@ public with sharing class stoPersonContextTest {
     @isTest
     static void openThreadLookupAuthorizesSelectedChildTest() {
         User viewer = parent();
-        Account child = account(FIRST_CHILD_IDENT);
-        BarnMock mock = new BarnMock(200, barnBody(new List<String>{ FIRST_CHILD_IDENT }));
+        Account child = account(UNSHARED_CHILD_IDENT);
+        Thread__c childThread = lookupThread(child, 'Familie', 'STO', false);
+        insert new Message__c(
+            CRM_Thread__c = childThread.Id,
+            CRM_Message_Text__c = 'Child started this hidden conversation',
+            CRM_From_Contact__c = child.PersonContactId,
+            CRM_Type__c = 'Message'
+        );
+        lookupThread(account(PARENT_IDENT), 'Familie', 'STO', true);
+        lookupThread(account(FIRST_CHILD_IDENT), 'Familie', 'STO', true);
+        lookupThread(child, 'Helse', 'STO', true);
+        lookupThread(child, 'Familie', 'BTO', true);
+        lookupThread(child, 'Familie', 'STO', false);
+        FamilyMock mock = new FamilyMock(new List<String>{ UNSHARED_CHILD_IDENT }, true);
+        mock.verification.childIdentifier = UNSHARED_CHILD_IDENT;
         Test.setMock(HttpCalloutMock.class, mock);
         Test.startTest();
         System.runAs(viewer) {
-            // Resolve the child before message DML; subsequent lookups reuse the transaction's service response.
-            stoPersonContext.getRepresentableChildren();
-            Thread__c childThread = lookupThread(child, 'Familie', 'STO', true);
-            lookupThread(account(PARENT_IDENT), 'Familie', 'STO', true);
-            List<stoInboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson(
+            Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :childThread.Id]);
+            List<inboxHelper.thread> threads = stoHelperClass.getAccessibleOpenThreadsForPerson(
                 'Familie',
                 'STO',
                 child.Id
             );
             Assert.areEqual(1, threads.size());
             Assert.areEqual(childThread.Id, threads[0].recordId);
+            Assert.areEqual(child.Name + ' startet samtalen', threads[0].inboxSenderLabel);
+            Assert.areEqual('Child started this hidden conversation', threads[0].latestmessage.messageText);
+            Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :child.Id]);
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :childThread.Id]);
         }
-        Assert.areEqual(1, mock.calls);
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
         Test.stopTest();
     }
 
@@ -954,6 +1549,62 @@ public with sharing class stoPersonContextTest {
             }
         }
         Assert.areEqual(1, mock.calls);
+        Test.stopTest();
+    }
+
+    @isTest
+    static void accountLookupReverifiesPreviouslyListedChildTest() {
+        User viewer = parent();
+        Id childId = account(FIRST_CHILD_IDENT).Id;
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, false);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(1, stoPersonContext.getRepresentableChildren().size());
+            try {
+                inboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', childId);
+                Assert.fail('A previous child listing must not authorize a denied conversation lookup.');
+            } catch (stoHelperClass.NoParentalResponsibilityException expected) {
+                Assert.isNotNull(expected.getMessage());
+            }
+        }
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
+        Test.stopTest();
+    }
+
+    @isTest
+    static void inboxReverifiesPreviouslyListedChildTest() {
+        User viewer = parent();
+        Id childId = account(FIRST_CHILD_IDENT).Id;
+        FamilyMock mock = new FamilyMock(new List<String>{ FIRST_CHILD_IDENT }, false);
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(1, stoPersonContext.getRepresentableChildren().size());
+            try {
+                inboxHelper.getAccessibleInbox(childId);
+                Assert.fail('A previous child listing must not authorize a denied inbox lookup.');
+            } catch (stoHelperClass.NoParentalResponsibilityException expected) {
+                Assert.isNotNull(expected.getMessage());
+            }
+        }
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
+        Test.stopTest();
+    }
+
+    @isTest
+    static void selfLookupPreservesSharingTest() {
+        User viewer = parent();
+        Account self = account(PARENT_IDENT);
+        Thread__c hiddenThread = lookupThread(self, 'Familie', 'STO', true);
+        Test.startTest();
+        System.runAs(viewer) {
+            Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :hiddenThread.Id]);
+            Assert.areEqual(0, inboxHelper.getAccessibleOpenThreadsForPerson('Familie', 'STO', null).size());
+            Assert.areEqual(0, Limits.getCallouts());
+        }
         Test.stopTest();
     }
 
@@ -1057,10 +1708,38 @@ public with sharing class stoPersonContextTest {
     }
 
     @isTest
+    static void emptyInboxForSelfAndAuthorizedChildTest() {
+        User viewer = parent();
+        Id childId = account(UNSHARED_CHILD_IDENT).Id;
+        FamilyMock mock = new FamilyMock(new List<String>{ UNSHARED_CHILD_IDENT }, true);
+        mock.verification.childIdentifier = UNSHARED_CHILD_IDENT;
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        System.runAs(viewer) {
+            Map<String, Object> ownInbox = inboxHelper.getAccessibleInbox(null);
+            Assert.areEqual(0, ((List<Object>) ownInbox.get('recent')).size());
+            Assert.areEqual(0, ((List<Object>) ownInbox.get('older')).size());
+            Assert.areEqual(0, Limits.getCallouts(), 'Self lookup must not call the family service');
+            Map<String, Object> childInbox = inboxHelper.getAccessibleInbox(childId);
+            Assert.areEqual(0, ((List<Object>) childInbox.get('recent')).size());
+            Assert.areEqual(0, ((List<Object>) childInbox.get('older')).size());
+        }
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
+        Test.stopTest();
+    }
+
+    @isTest
     static void inboxShowsVerifiedChildRecordsWithoutRecordSharingTest() {
         User viewer = parent();
         Account child = account(UNSHARED_CHILD_IDENT);
-        Thread__c thread = lookupThread(child, 'Familie', 'STO', true);
+        Thread__c thread = lookupThread(child, 'Familie', 'STO', false);
+        insert new Message__c(
+            CRM_Thread__c = thread.Id,
+            CRM_Message_Text__c = 'Child started this hidden conversation',
+            CRM_From_Contact__c = child.PersonContactId,
+            CRM_Type__c = 'Message'
+        );
         Conversation_Note__c note = new Conversation_Note__c(
             CRM_Account__c = child.Id,
             CRM_Is_Read__c = false,
@@ -1068,14 +1747,24 @@ public with sharing class stoPersonContextTest {
             CRM_Conversation_Note__c = 'Samtalereferat for barnet'
         );
         insert as system note;
-        Test.setMock(HttpCalloutMock.class, new BarnMock(200, barnBody(new List<String>{ UNSHARED_CHILD_IDENT })));
+        FamilyMock mock = new FamilyMock(new List<String>{ UNSHARED_CHILD_IDENT }, true);
+        mock.verification.childIdentifier = UNSHARED_CHILD_IDENT;
+        Test.setMock(HttpCalloutMock.class, mock);
         Test.startTest();
         System.runAs(viewer) {
             Assert.areEqual(0, [SELECT COUNT() FROM Thread__c WHERE Id = :thread.Id]);
-            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(child.Id);
+            Map<String, Object> inbox = inboxHelper.getAccessibleInbox(child.Id);
             Assert.areEqual(new Set<Id>{ thread.Id, note.Id }, inboxRecordIds(inbox));
             Assert.areEqual(2, ((List<Object>) inbox.get('recent')).size(), 'Open thread and unread note are recent');
+            for (Object item : (List<Object>) inbox.get('recent')) {
+                Map<String, Object> card = (Map<String, Object>) item;
+                if ((Id) card.get('recordId') == thread.Id) {
+                    Assert.areEqual(child.Name + ' startet samtalen', card.get('inboxSenderLabel'));
+                }
+            }
         }
+        Assert.areEqual(1, mock.listing.calls);
+        Assert.areEqual(1, mock.verification.calls);
         Test.stopTest();
     }
 
@@ -1088,7 +1777,7 @@ public with sharing class stoPersonContextTest {
         Test.startTest();
         System.runAs(viewer) {
             try {
-                stoInboxHelper.getAccessibleInbox(child.Id);
+                inboxHelper.getAccessibleInbox(child.Id);
                 Assert.fail('Only children confirmed by nks-foreldreansvar may be read');
             } catch (AuraHandledException error) {
                 Assert.areEqual('Du har ikke tilgang til samtalene for denne personen.', error.getMessage());
@@ -1102,21 +1791,38 @@ public with sharing class stoPersonContextTest {
         User viewer = parent();
         Account self = account(PARENT_IDENT);
         // Owned by the test runner, so only org sharing can make it visible to the parent.
-        lookupThread(self, 'Familie', 'STO', true);
+        Thread__c hiddenThread = lookupThread(self, 'Familie', 'STO', true);
         System.runAs(viewer) {
             lookupThread(self, 'Familie', 'STO', true);
             lookupThread(self, 'Familie', 'STO', true);
             Set<Id> visibleIds = new Map<Id, Thread__c>([SELECT Id FROM Thread__c WHERE CRM_Account__c = :self.Id])
                 .keySet();
+            Assert.isFalse(visibleIds.contains(hiddenThread.Id));
             Test.startTest();
-            Map<String, Object> inbox = stoInboxHelper.getAccessibleInbox(null);
+            Map<String, Object> inbox = inboxHelper.getAccessibleInbox(null);
             Assert.areEqual(
                 visibleIds,
                 inboxRecordIds(inbox),
                 'The own inbox shows exactly what record sharing allows'
             );
             Assert.areEqual(0, Limits.getCallouts(), 'The own inbox must not call the family service');
-            Test.stopTest();
         }
+        insert new Thread__Share(ParentId = hiddenThread.Id, UserOrGroupId = viewer.Id, AccessLevel = 'Read');
+        System.runAs(viewer) {
+            Map<String, Object> inbox = inboxHelper.getAccessibleInbox(null);
+            Assert.isTrue(inboxRecordIds(inbox).contains(hiddenThread.Id), 'A Read share makes the thread visible');
+            for (Object item : (List<Object>) inbox.get('recent')) {
+                Map<String, Object> card = (Map<String, Object>) item;
+                if ((Id) card.get('recordId') == hiddenThread.Id) {
+                    Assert.areEqual('Familie', card.get('category'));
+                    Assert.areEqual(
+                        'Open thread lookup test',
+                        ((Map<String, Object>) card.get('latestmessage')).get('messageText')
+                    );
+                }
+            }
+            Assert.areEqual(0, Limits.getCallouts(), 'Shared self threads must not call the family service');
+        }
+        Test.stopTest();
     }
 }

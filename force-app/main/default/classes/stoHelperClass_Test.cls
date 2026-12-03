@@ -91,6 +91,8 @@ private class stoHelperClass_Test {
     private static stoHelperClass.ThreadData getRepresentationData() {
         stoHelperClass.ThreadData info = getThreadData();
         info.representedPersonIdentifier = '12345678911';
+        info.theme = 'Familie';
+        info.inboxTheme = 'Familie og barn';
         return info;
     }
 
@@ -380,6 +382,8 @@ private class stoHelperClass_Test {
     @IsTest
     static void representationQuotaUsesChildRatherThanParent() {
         stoHelperClass.ThreadData info = getThreadData();
+        info.theme = 'Familie';
+        info.inboxTheme = 'Familie og barn';
         setCurrentUserAccountIdentity('12345678911');
         for (Integer i = 0; i < STO_ThreadPolicy.MAX_THREAD_COUNT_STO; i++) {
             stoHelperClass.createThread(info);
@@ -394,6 +398,46 @@ private class stoHelperClass_Test {
         } catch (stoHelperClass.MaxThreadLimitReachedException e) {
             Assert.areEqual(3, [SELECT COUNT() FROM Thread__c]);
         }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void representationRejectsUnsupportedThemesBeforeVerification() {
+        stoHelperClass.ThreadData info = getRepresentationData();
+        Test.startTest();
+        info.theme = 'Arbeid';
+        info.inboxTheme = 'Arbeid';
+        assertInvalid(info);
+        info.theme = 'Helse';
+        info.inboxTheme = 'Pleiepenger for sykt barn';
+        assertInvalid(info);
+        info.type = 'BTO';
+        info.inboxTheme = 'Sykepenger';
+        assertInvalid(info);
+        info.theme = 'Pensjon';
+        info.inboxTheme = 'Barnepensjon';
+        assertInvalid(info);
+        info.theme = 'Familie';
+        info.inboxTheme = 'Grunnstønad eller hjelpestønad';
+        assertInvalid(info);
+        Assert.areEqual(0, Limits.getCallouts());
+        Assert.areEqual(0, [SELECT COUNT() FROM Thread__c]);
+        Assert.areEqual(0, [SELECT COUNT() FROM Message__c]);
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void representationAllowsApprovedBtoTheme() {
+        stoHelperClass.ThreadData info = getRepresentationData();
+        info.type = 'BTO';
+        info.theme = 'Pensjon';
+        info.inboxTitle = 'Meld fra om endring';
+        info.inboxTheme = 'Støtte til gjenlevende';
+        Test.setMock(HttpCalloutMock.class, new RepresentationMock(200, '{"kanRepresentere":true}'));
+        Test.startTest();
+        Thread__c thread = stoHelperClass.createThread(info);
+        Assert.areEqual('BTO', thread.CRM_Thread_Type__c);
+        Assert.areEqual(getContact('12345678911').AccountId, thread.CRM_Account__c);
         Test.stopTest();
     }
 
@@ -488,7 +532,7 @@ private class stoHelperClass_Test {
         stoHelperClass.createThread(info);
         Test.setMock(HttpCalloutMock.class, new RepresentationMock(200, '{"kanRepresentere":true}'));
         Test.startTest();
-        List<stoInboxHelper.thread> threads = stoHelperClass.getOpenThreadsForPerson('Arbeid', 'STO', '12345678911');
+        List<inboxHelper.thread> threads = stoHelperClass.getOpenThreadsForPerson('Arbeid', 'STO', '12345678911');
         Test.stopTest();
         Assert.areEqual(1, threads.size());
         Assert.areEqual(representedThread.Id, threads[0].recordId);
@@ -533,6 +577,105 @@ private class stoHelperClass_Test {
             Assert.fail('Expected a missing thread to fail explicitly.');
         } catch (AuraHandledException e) {
             Assert.areEqual('Thread not found or unavailable.', e.getMessage());
+        }
+    }
+
+    @IsTest
+    static void threadViewPreservesMessageGroupingAndRejectsInvalidIds() {
+        Thread__c thread = stoHelperClass.createThread(getThreadData());
+        Contact sender = getContact('12345678910');
+        Datetime sent = System.now().addHours(1);
+        insert new List<Message__c>{
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'First',
+                CRM_From_Contact__c = sender.Id,
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Within an hour',
+                CRM_From_Contact__c = sender.Id,
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addMinutes(10)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'After an hour',
+                CRM_From_Contact__c = sender.Id,
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addHours(2)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Internal reply',
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addHours(3)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'Event',
+                CRM_Type__c = 'Event',
+                CRM_Sent_date__c = sent.addHours(4)
+            ),
+            new Message__c(
+                CRM_Thread__c = thread.Id,
+                CRM_Message_Text__c = 'After event',
+                CRM_From_Contact__c = sender.Id,
+                CRM_Type__c = 'Message',
+                CRM_Sent_date__c = sent.addHours(5)
+            )
+        };
+        Test.startTest();
+        stoThreadView.ViewData view = stoThreadView.getThreadView(thread.Id);
+        List<CRM_MessageHelperExperience.MessageGroupWrapper> expectedGroups = CRM_MessageHelperExperience.getGroupedMessagesFromThread(
+            thread.Id
+        );
+        Assert.areEqual(expectedGroups.size(), view.messageGroups.size(), 'Preserve message and event grouping');
+        for (Integer index = 0; index < expectedGroups.size(); index++) {
+            CRM_MessageHelperExperience.MessageGroupWrapper expected = expectedGroups[index];
+            CRM_MessageHelperExperience.MessageGroupWrapper actual = view.messageGroups[index];
+            Assert.areEqual(expected.type, actual.type, 'Group type at index ' + index);
+            Assert.areEqual(expected.blockId, actual.blockId, 'Group identity at index ' + index);
+            Assert.areEqual(expected.groupIsExternal, actual.groupIsExternal);
+            assertViewMessageEquals(expected.eventMessage, actual.eventMessage);
+            Assert.areEqual(expected.eventIsExternal, actual.eventIsExternal);
+            if (expected.groupMessages != null) {
+                Assert.areEqual(expected.groupMessages.size(), actual.groupMessages.size());
+                for (Integer messageIndex = 0; messageIndex < expected.groupMessages.size(); messageIndex++) {
+                    assertViewMessageEquals(
+                        expected.groupMessages[messageIndex].message,
+                        actual.groupMessages[messageIndex].message
+                    );
+                    Assert.areEqual(
+                        expected.groupMessages[messageIndex].showHeader,
+                        actual.groupMessages[messageIndex].showHeader,
+                        'Header for group ' + index + ', message ' + messageIndex
+                    );
+                }
+            }
+        }
+        Assert.isTrue(view.replyContext.canReply);
+        stoThreadView.markAsRead(thread.Id);
+        for (String invalidId : new List<String>{ null, 'invalid', String.valueOf(UserInfo.getUserId()) }) {
+            try {
+                stoThreadView.getThreadView(invalidId);
+                Assert.fail('Invalid thread IDs must fail explicitly');
+            } catch (AuraHandledException expected) {
+                Assert.areEqual('A valid thread ID is required.', expected.getMessage());
+            }
+        }
+        Test.stopTest();
+    }
+
+    private static void assertViewMessageEquals(Message__c expected, Message__c actual) {
+        if (expected == null) {
+            Assert.isNull(actual);
+            return;
+        }
+        for (String field : expected.getPopulatedFieldsAsMap().keySet()) {
+            Assert.areEqual(expected.get(field), actual.get(field), 'Preserve message field ' + field);
         }
     }
 

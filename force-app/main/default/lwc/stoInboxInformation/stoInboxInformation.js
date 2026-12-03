@@ -11,6 +11,7 @@ import { resolveNavUrls } from 'c/navUrl';
 export default class StoInboxInformation extends LightningElement {
     @api recordId;
 
+    skrivTilOssUrl = resolveNavUrls('https://www.nav.no/skriv-til-oss');
     type;
     closed;
     caseId;

@@ -1,6 +1,6 @@
 import { LightningElement, wire, api } from 'lwc';
 import { CurrentPageReference, NavigationMixin } from 'lightning/navigation';
-import getInbox from '@salesforce/apex/stoInboxHelper.getAccessibleInbox';
+import getInbox from '@salesforce/apex/inboxHelper.getAccessibleInbox';
 import getRepresentableChildren from '@salesforce/apex/stoPersonContext.getRepresentableChildren';
 import { logNavigationEvent, getComponentName, setDecoratorParams } from 'c/inboxAmplitude';
 import { getRecord, getFieldValue } from 'lightning/uiRecordApi';

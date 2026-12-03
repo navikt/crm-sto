@@ -4,7 +4,7 @@ setupFilesAfterEnv.push('<rootDir>/jest-sa11y-setup.js');
 module.exports = {
     ...jestConfig,
     moduleNameMapper: {
-        '^c/(ds.*|navButton|stoMessageInboxItem|communityMessageContainer|stoEndDialogueModal|alertdialog|communityConfirmation|communityExpandablePanel|stoInboxCloseItem)$':
+        '^c/(ds.*|navButton|stoMessageInboxItem|communityMessageContainer|stoEndDialogueModal|alertdialog|communityConfirmation|communityExpandablePanel|stoInboxCloseItem|crmNavFormattedDate)$':
             '<rootDir>/force-app/test/jest-mocks/sharedComponent.js'
     },
     setupFiles: ['jest-canvas-mock'],

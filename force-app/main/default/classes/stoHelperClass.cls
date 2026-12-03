@@ -42,6 +42,11 @@ public with sharing class stoHelperClass {
         return [SELECT Id, Label, STO_Category__c FROM STO_Category__mdt ORDER BY Label, DeveloperName];
     }
 
+    @AuraEnabled(cacheable=true)
+    public static Boolean allowsRepresentation(String threadType, String category, String inboxTheme) {
+        return STO_ThreadPolicy.allowsRepresentation(threadType, category, inboxTheme);
+    }
+
     /**
      * Old version kept for compatibility with the frontend.
      * TODO: DELETE RIGHT AFTER DEPLOY
@@ -87,21 +92,21 @@ public with sharing class stoHelperClass {
     }
 
     @AuraEnabled(cacheable=true)
-    public static List<stoInboxHelper.thread> getOpenThreads(String category, String threadType) {
-        return stoInboxHelper.getOpenThreadsForAccount(
+    public static List<inboxHelper.thread> getOpenThreads(String category, String threadType) {
+        return inboxHelper.getOpenThreadsForAccount(
             category,
             threadType,
             stoPersonContext.getCurrentUserAccountIdentity().accountId
         );
     }
 
-    @AuraEnabled(cacheable=true)
-    public static List<stoInboxHelper.thread> getAccessibleOpenThreadsForPerson(
+    @AuraEnabled
+    public static List<inboxHelper.thread> getAccessibleOpenThreadsForPerson(
         String category,
         String threadType,
         Id representedAccountId
     ) {
-        return stoInboxHelper.getAccessibleOpenThreadsForPerson(category, threadType, representedAccountId);
+        return inboxHelper.getAccessibleOpenThreadsForPerson(category, threadType, representedAccountId);
     }
 
     public static List<String> threadTypesFor(String threadType) {
@@ -109,17 +114,12 @@ public with sharing class stoHelperClass {
     }
 
     @AuraEnabled
-    public static List<stoInboxHelper.thread> getOpenThreadsForPerson(
+    public static List<inboxHelper.thread> getOpenThreadsForPerson(
         String category,
         String threadType,
         String representedPersonIdentifier
     ) {
-        String validCategory = STO_ThreadPolicy.validateCategory(category);
-        STO_ThreadPolicy.getThreadTypes(threadType);
-        stoPersonContext.AccountIdentity accountIdentity = stoPersonContext.resolveThreadAccountIdentity(
-            representedPersonIdentifier
-        );
-        return stoInboxHelper.getOpenThreadsForAccount(validCategory, threadType, accountIdentity.accountId);
+        return inboxHelper.getOpenThreadsForPerson(category, threadType, representedPersonIdentifier);
     }
 
     @AuraEnabled
