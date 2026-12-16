@@ -3,11 +3,6 @@
     <layouts>
         <layout>Case Feed Layout</layout>
         <layoutType>CaseInteraction</layoutType>
-        <sections>
-            <label><!-- Fields -->
-            </label>
-            <section>Fields</section>
-        </sections>
     </layouts>
     <quickActions>
         <aspect>Master</aspect>

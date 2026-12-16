@@ -338,6 +338,25 @@ public with sharing class stoHelperClass {
         return threadList.size() >= (threadType == 'BTO' ? MAX_THREAD_COUNT_BTO : MAX_THREAD_COUNT_STO);
     }
 
+    public class ThreadData {
+        @AuraEnabled
+        public String theme { get; set; }
+        @AuraEnabled
+        public String msgText { get; set; }
+        @AuraEnabled
+        public String type { get; set; }
+        @AuraEnabled
+        public String inboxTitle { get; set; }
+        @AuraEnabled
+        public String inboxTheme { get; set; }
+        @AuraEnabled
+        public Boolean medskriv { get; set; }
+        @AuraEnabled
+        public Boolean disabilityCampaign { get; set; }
+        @AuraEnabled
+        public String representedPersonIdentifier { get; set; }
+    }
+
     public class threadOrMessageException extends Exception {
     }
 
